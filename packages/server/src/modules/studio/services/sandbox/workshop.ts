@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { posix } from 'node:path'
 import { DISTROS, SandboxError, type SandboxCapacity } from './service'
 
@@ -33,6 +34,12 @@ const RUN_ID = /^[\w-]{6,40}$/
 const MAX_FILE = 1024 * 1024
 const str = (value: unknown, max = 200) => (typeof value === 'string' ? value : value == null ? '' : String(value)).trim().slice(0, max)
 const quote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`
+
+/**
+ * A chat's session as Workshop takes one: lower-case letters, digits, - and _, 64 at most. Hermes
+ * session ids have colons and can be longer, so they are hashed.
+ */
+export const workshopSession = (session: string) => `studio-${createHash('sha256').update(session).digest('hex').slice(0, 40)}`
 
 /** `/work/a/b.txt` → `a/b.txt`; Workshop reads and writes files only under /work. */
 function workRel(path: unknown): string {
@@ -105,7 +112,9 @@ export class WorkshopSandboxes {
 
   private async mine(): Promise<any[]> {
     const { data } = await this.call('GET', '/api/runs')
-    return (Array.isArray(data?.runs) ? data.runs : []).filter((run: any) => run?.kind === 'workspace' && ACTIVE.has(String(run?.state)))
+    const rows = (Array.isArray(data?.runs) ? data.runs : []).filter((run: any) => run?.kind === 'workspace' && ACTIVE.has(String(run?.state)))
+    // The list leaves out each run's spec (session, network, image); a run's own page has it.
+    return Promise.all(rows.map(async (row: any) => (await this.call('GET', `/api/runs/${encodeURIComponent(String(row.id))}`)).data?.run ?? row))
   }
 
   async capacity(): Promise<SandboxCapacity> {
@@ -136,7 +145,7 @@ export class WorkshopSandboxes {
     if (Number(input.cpus) > 0) spec.cpus = Math.min(16, Number(input.cpus))
     if (Number(input.memoryGb) > 0) spec.memory_mb = Math.round(Math.min(32, Number(input.memoryGb)) * 1024)
     const session = str(input.session, 200)
-    if (session) spec.session = `studio:${session}`.slice(0, 200)
+    if (session) spec.session = workshopSession(session)
     const { data: reply } = await this.call('POST', '/api/runs', spec).catch((error: SandboxError) => {
       if (network && /network/i.test(error.message)) {
         throw new SandboxError(`${error.message}. Workshop's limits for Studio keep the network off: add network=on to WORKSHOP_LIMITS_HERMES, or make this sandbox with no network`, error.status)
@@ -154,7 +163,7 @@ export class WorkshopSandboxes {
   private async attach(input: Record<string, unknown>) {
     const session = str(input.session, 200)
     if (!session) return { sandbox: null }
-    const want = `studio:${session}`.slice(0, 200)
+    const want = workshopSession(session)
     const run = (await this.mine()).find(item => str(item?.spec?.session, 200) === want)
     return { sandbox: run ? this.info(run) : null }
   }
