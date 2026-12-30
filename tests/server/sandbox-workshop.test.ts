@@ -21,14 +21,16 @@ function fakeWorkshop(options: { workspaces?: number; network?: boolean } = {}) 
     if (init.headers.Authorization !== 'Bearer studio-key') return reply(401, { error: 'wrong key' })
     const path = u.pathname
     if (init.method === 'GET' && path === '/api/limits') return reply(200, { caller: 'hermes', limits: { workspaces: options.workspaces ?? 2 } })
-    if (init.method === 'GET' && path === '/api/runs') return reply(200, { runs: [...runs.values()] })
+    if (init.method === 'GET' && path === '/api/runs') return reply(200, { runs: [...runs.values()].map(({ spec, ...row }: any) => row) })
+    const one = path.match(/^\/api\/runs\/([\w-]+)$/)
+    if (init.method === 'GET' && one && runs.has(one[1])) return reply(200, { run: runs.get(one[1]) })
     if (init.method === 'POST' && path === '/api/runs') {
       // Workshop's own rule: network on only if the caller's limits say network=on.
       if (body.network === true && !options.network) return reply(400, { error: 'hermes runs without network: set network: false' })
       const id = `1213-0000${n++}-abcdef`
       const run = { id, kind: body.keep ? 'workspace' : 'job', state: 'ready', spec: body, created: 1000 }
       runs.set(id, run)
-      return reply(200, run)
+      return reply(200, { run, summary: 'workspace is ready', link: `/runs/${id}` })
     }
     const m = path.match(/^\/api\/runs\/([\w-]+)\/(exec|files|cancel)$/)
     if (!m || !runs.has(m[1])) return reply(404, { error: 'no such run' })
@@ -69,10 +71,10 @@ describe('Workshop as a place for sandboxes', () => {
   it('makes a network-off workspace for where: "workshop" and sends later actions there', async () => {
     const fake = fakeWorkshop()
     const r = router(new WorkshopSandboxes({ config, fetch: fake.fetch, now: () => 5 }))
-    const made = await r.tool('create', { where: 'workshop', distro: 'debian', network: 'none', purpose: 'try a build', session: 'chat-1', memoryGb: 2 }) as any
+    const made = await r.tool('create', { where: 'workshop', distro: 'debian', network: 'none', purpose: 'try a build', session: 'llmprofile:session:3097e475-8734-483e-910d-5e7268072a2a', memoryGb: 2 }) as any
     expect(made.sandbox.host).toBe('Workshop')
     const create = fake.calls.find(call => call.method === 'POST' && call.path === '/api/runs')!
-    expect(create.body).toMatchObject({ keep: true, network: false, gpu: 'none', image: 'debian:trixie-slim', memory_mb: 2048, session: 'studio:chat-1', title: 'try a build' })
+    expect(create.body).toMatchObject({ keep: true, network: false, gpu: 'none', image: 'debian:trixie-slim', memory_mb: 2048, session: expect.stringMatching(/^[a-z0-9][a-z0-9_-]{0,63}$/), title: 'try a build' })
     const id = made.sandbox.id
 
     const ran = await r.tool('exec', { sandbox: id, command: 'uname -a', workdir: '/work/app' }) as any
@@ -86,7 +88,7 @@ describe('Workshop as a place for sandboxes', () => {
     await expect(r.tool('write_file', { sandbox: id, path: '/etc/passwd', content: 'x' })).rejects.toThrow(/only under \/work/)
 
     // The chat finds its Workshop sandbox again on its next turn.
-    const attached = await r.tool('attach', { session: 'chat-1' }) as any
+    const attached = await r.tool('attach', { session: 'llmprofile:session:3097e475-8734-483e-910d-5e7268072a2a' }) as any
     expect(attached.sandbox.id).toBe(id)
 
     await r.tool('remove', { sandbox: id })
