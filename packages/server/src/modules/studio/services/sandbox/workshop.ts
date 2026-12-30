@@ -137,14 +137,16 @@ export class WorkshopSandboxes {
     if (Number(input.memoryGb) > 0) spec.memory_mb = Math.round(Math.min(32, Number(input.memoryGb)) * 1024)
     const session = str(input.session, 200)
     if (session) spec.session = `studio:${session}`.slice(0, 200)
-    const { data } = await this.call('POST', '/api/runs', spec).catch((error: SandboxError) => {
+    const { data: reply } = await this.call('POST', '/api/runs', spec).catch((error: SandboxError) => {
       if (network && /network/i.test(error.message)) {
         throw new SandboxError(`${error.message}. Workshop's limits for Studio keep the network off: add network=on to WORKSHOP_LIMITS_HERMES, or make this sandbox with no network`, error.status)
       }
       throw error
     })
+    // Workshop answers with the run's detail ({ run, summary, ... }), not the bare run.
+    const data = reply?.run ?? reply
     const state = str(data?.state, 40)
-    if (!ACTIVE.has(state)) throw new SandboxError(`Workshop couldn't start it (${state || 'no answer'}): ${str(data?.error || data?.summary, 400)}`, 409)
+    if (!ACTIVE.has(state)) throw new SandboxError(`Workshop couldn't start it (${state || 'no answer'}): ${str(data?.error || reply?.summary, 400)}`, 409)
     return { sandbox: this.info(data) }
   }
 

@@ -28,7 +28,7 @@ function fakeWorkshop(options: { workspaces?: number; network?: boolean } = {}) 
       const id = `1213-0000${n++}-abcdef`
       const run = { id, kind: body.keep ? 'workspace' : 'job', state: 'ready', spec: body, created: 1000 }
       runs.set(id, run)
-      return reply(200, run)
+      return reply(200, { run, summary: 'workspace is ready', link: `/runs/${id}` })
     }
     const m = path.match(/^\/api\/runs\/([\w-]+)\/(exec|files|cancel)$/)
     if (!m || !runs.has(m[1])) return reply(404, { error: 'no such run' })
