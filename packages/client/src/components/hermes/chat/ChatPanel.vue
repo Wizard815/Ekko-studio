@@ -5,6 +5,7 @@ import { agentMetadata, isNativeCodingAgent, isGlobalOnlyCodingAgent, isPluginAg
 import { herdrCanOpenChat } from '@/mission/useFolders'
 import { openChatInHerdr, returnChatToStudio } from '@/utils/mission-url'
 import SessionListSidebar from "./SessionListSidebar.vue"
+import SessionBatchArchiveDialog, { type ArchiveItem } from "./SessionBatchArchiveDialog.vue"
 import SessionSelectionToolbar from "./SessionSelectionToolbar.vue"
 import { usePageSidebarState } from "@/composables/usePageSidebar"
 import { useSessionReadState } from '@/composables/useSessionReadState'
@@ -65,6 +66,7 @@ import { computed, defineAsyncComponent, h, nextTick, onMounted, onUnmounted, pr
 import { useRoute, useRouter } from "vue-router";
 import { useI18n } from "vue-i18n";
 import { copyToClipboard } from "@/utils/clipboard";
+import { readDroppedFiles } from "@/utils/dropped-files";
 import FolderPicker from "./FolderPicker.vue";
 import StarIcon from "@/components/common/StarIcon.vue";
 import SessionTaskIcon from '@/components/common/SessionTaskIcon.vue';
@@ -109,6 +111,7 @@ import { getStoredUserId, isStoredSuperAdmin } from "@/api/client";
 import { loadNewChatFormPreferences, saveNewChatFormPreferences } from "@/utils/new-chat-form-preferences";
 import { COMPOSE_QUERY_KEY, composeQueryText, withoutComposeQuery } from "@/utils/compose-link";
 import { useDefaultWorkspace } from "@/composables/useDefaultWorkspace";
+import { useNewChatRequest } from "@/composables/useNewChatRequest";
 import { useChatSurfaceReveal } from "@/composables/useChatSurfaceReveal";
 import ModelCascader from "@/components/hermes/models/ModelCascader.vue";
 import { configuredProviderApiMode, canScopedCodingAgentUseProvider, usesServerManagedProviderAuth, hasConfiguredProviderApiKey } from "@/utils/codingAgentProviders";
@@ -261,7 +264,7 @@ const showCleanup = ref(false);
 const projectSessionIds = computed(() => new Set(projectRoles.value.keys()));
 function forgetCleanedChats(ids: string[]) {
   for (const id of ids) chatStore.forgetSession(id);
-  void syncSessionRouteAfterDeletion();
+  void syncSessionRouteAfterRemoval();
 }
 function restoreCleanedChats() {
   void chatStore.refreshSessionListOnly(chatStore.sessionProfileFilter);
@@ -533,6 +536,8 @@ const isBatchMode = ref(false);
 const selectedSessionKeys = ref<Set<string>>(new Set());
 const showBatchDeleteConfirm = ref(false);
 const isBatchDeleting = ref(false);
+const archiveItems = ref<ArchiveItem[] | null>(null);
+const batchLocked = computed(() => isBatchDeleting.value || archiveItems.value !== null);
 
 /** herdr mode swaps the chat list for its spaces panel; phones have no room for that panel and keep the drawer. */
 // Terminal keeps Studio's own sidebar (chats and projects); herdr's spaces panel is not shown.
@@ -638,6 +643,12 @@ function startToolResize(event: PointerEvent) {
   document.body.style.cursor = "col-resize";
 }
 
+function composeReview(sessionId: string, text: string): boolean {
+  if (!chatInputRef.value?.appendReview(sessionId, text)) return false;
+  if (isMobile.value) closeToolPanelOverlay();
+  return true;
+}
+
 function closeToolPanelOverlay(): boolean {
   if (toolPanelStore.workspaceDiff && filesStore.hasUnsavedChanges) {
     message.warning(t("files.unsavedChanges"));
@@ -710,10 +721,12 @@ function handleChatDragLeave(event: DragEvent) {
 function handleChatDrop(event: DragEvent) {
   if (!hasDraggedFiles(event)) return;
   event.preventDefault();
-  const files = Array.from(event.dataTransfer?.files || []);
+  const { files, folders } = readDroppedFiles(event.dataTransfer);
   const target = event.target instanceof Element ? event.target : null;
   resetChatDropState();
-  if (!files.length || target?.closest(".chat-input-area")) return;
+  if (target?.closest(".chat-input-area .input-wrapper")) return;
+  if (folders.length) message.warning(t("chat.foldersNotAttachable", { names: folders.join(", ") }));
+  if (!files.length) return;
   chatInputRef.value?.addFiles?.(files);
 }
 
@@ -1889,7 +1902,10 @@ async function openNewChatPage(options: { preserveSidebar?: boolean } = {}) {
   isBatchMode.value = false;
   selectedSessionKeys.value.clear();
   showBatchDeleteConfirm.value = false;
-  const saved = loadNewChatFormPreferences(getStoredUserId());
+  const preferences = loadNewChatFormPreferences(getStoredUserId());
+  // A previous profile's provider, model and manual credentials belong together.
+  const saved = profilesStore.activeProfileName && preferences?.profile !== profilesStore.activeProfileName
+    ? null : preferences;
   restoringNewChatForm = true;
   newChatApiModeManual.value = saved?.apiModeManual ?? !!saved?.apiMode;
   preferredNewChatAgent = saved?.agent || loadNewChatAgent();
@@ -2266,11 +2282,11 @@ async function handleDeleteSession(id: string) {
     message.error(t("common.deleteFailed"));
     return;
   }
-  await syncSessionRouteAfterDeletion();
+  await syncSessionRouteAfterRemoval();
   message.success(t("chat.sessionDeleted"));
 }
 
-async function syncSessionRouteAfterDeletion() {
+async function syncSessionRouteAfterRemoval() {
   if (isMobile.value && !chatStore.activeSessionId && chatStore.sessions.length === 0) showSessions.value = false;
   const routeId = router.currentRoute.value.params.sessionId;
   if (!routeId || chatStore.sessions.some(session => session.id === routeId)) return;
@@ -2281,7 +2297,7 @@ async function syncSessionRouteAfterDeletion() {
 }
 
 function toggleBatchMode() {
-  if (isBatchDeleting.value) return;
+  if (batchLocked.value) return;
   isBatchMode.value = !isBatchMode.value;
   if (!isBatchMode.value) {
     selectedSessionKeys.value.clear();
@@ -2294,7 +2310,7 @@ function sessionSelectionKey(session: Pick<Session, "id" | "profile">): string {
 }
 
 function toggleSessionSelection(session: Session) {
-  if (isBatchDeleting.value) return;
+  if (batchLocked.value) return;
   const key = sessionSelectionKey(session);
   if (selectedSessionKeys.value.has(key)) {
     selectedSessionKeys.value.delete(key);
@@ -2311,8 +2327,34 @@ function isSessionSelected(session: Session): boolean {
   return selectedSessionKeys.value.has(sessionSelectionKey(session));
 }
 
+function openBatchArchive() {
+  if (batchLocked.value || showBatchDeleteConfirm.value || !selectedSessionKeys.value.size) return;
+  const sessions = new Map(chatStore.sessions.map(session => [sessionSelectionKey(session), session]));
+  // Freeze exactly what the user is about to confirm, including stale selections.
+  archiveItems.value = Array.from(selectedSessionKeys.value, key => {
+    const session = sessions.get(key);
+    if (!session) {
+      const [profile, id] = key.split("\u0000");
+      return { id, profile, title: "", blocked: "not_found" as const };
+    }
+    return {
+      id: session.id, profile: session.profile || "default", title: session.title,
+      blocked: session.source === "global_agent" ? "global_agent" as const : undefined,
+    };
+  });
+}
+
+async function handleBatchArchived(targets: Pick<Session, "id" | "profile">[]) {
+  const keys = new Set(targets.map(sessionSelectionKey));
+  for (const key of keys) selectedSessionKeys.value.delete(key);
+  if (!selectedSessionKeys.value.size) isBatchMode.value = false;
+  const ids = chatStore.sessions.filter(s => keys.has(sessionSelectionKey(s))).map(s => s.id);
+  // The store updates the active ID before resuming its messages over the socket.
+  await Promise.all([chatStore.removeArchivedSessions(ids), syncSessionRouteAfterRemoval()]);
+}
+
 async function handleBatchDelete() {
-  if (selectedSessionKeys.value.size === 0 || isBatchDeleting.value) return;
+  if (selectedSessionKeys.value.size === 0 || batchLocked.value) return;
 
   const sessionsByKey = new Map(chatStore.sessions.map((session) => [sessionSelectionKey(session), session]));
   const targets = Array.from(selectedSessionKeys.value)
@@ -2327,7 +2369,7 @@ async function handleBatchDelete() {
       const failedIds = new Set(result.errors.map(error => error.id));
       for (const target of targets) if (!failedIds.has(target.id)) chatStore.forgetSession(target.id);
       await chatStore.loadSessions(chatStore.sessionProfileFilter);
-      await syncSessionRouteAfterDeletion();
+      await syncSessionRouteAfterRemoval();
 
       message.success(t("chat.batchDeleteSuccess", { count: result.deleted }));
       if (result.failed > 0) {
@@ -2347,7 +2389,7 @@ async function handleBatchDelete() {
 }
 
 function selectAllSessions() {
-  if (isBatchDeleting.value) return;
+  if (batchLocked.value) return;
   selectedSessionKeys.value.clear();
   for (const session of chatStore.sessions) {
     selectedSessionKeys.value.add(sessionSelectionKey(session));
@@ -3026,6 +3068,7 @@ async function openSessionModelPicker(sessionId: string | null, event?: MouseEve
     sessionModelValue.value = nativeModelPickerId(newChatNativeCatalog.value?.models, newChatNativeSelection.value.model);
     sessionModelProvider.value = `native:${newChatAgent.value}`;
     showSessionModelPicker.value = true;
+    if (!newChatAgent.value.startsWith("plugin:")) void reloadNewChatNativeModels();
     return;
   }
   const requestedSession =
@@ -3250,6 +3293,14 @@ watch(() => `${chatStore.activeSession?.id || ''}|${chatStore.activeSession?.mes
   if (previous && previous.split('|')[0] === id && cleanRoom.value) return
   try { cleanRoom.value = (await getCleanRoomStatus(id)).cleanRoom } catch { cleanRoom.value = false }
 }, { immediate: true })
+
+const { newChatRequested, clearNewChatRequest } = useNewChatRequest();
+watch(newChatRequested, (requested) => {
+  if (!requested) return;
+  clearNewChatRequest();
+  // Keep a message that is already being written on the New Chat page.
+  if (!showNewChatPage.value) void openNewChatPage();
+}, { immediate: true, flush: "post" });
 </script>
 
 <template>
@@ -3306,6 +3357,9 @@ watch(() => `${chatStore.activeSession?.id || ''}|${chatStore.activeSession?.mes
           :selected-count="selectedCount"
           :can-select-all="canSelectAll"
           :deleting="isBatchDeleting"
+          allow-archive
+          :archiving="archiveItems !== null"
+          @archive="openBatchArchive"
           @select-all="selectAllSessions"
           @delete="handleBatchDelete"
           @cancel="toggleBatchMode"
@@ -3616,6 +3670,13 @@ watch(() => `${chatStore.activeSession?.id || ''}|${chatStore.activeSession?.mes
 
     <RunLimitsModal v-model:show="showRunLimits" :session-id="chatStore.activeSessionId" />
     <ChatNotesModal v-model:show="showChatNotes" :session-id="chatStore.activeSessionId" />
+    <SessionBatchArchiveDialog
+      v-if="archiveItems"
+      :items="archiveItems"
+      @archived="handleBatchArchived"
+      @close="archiveItems = null"
+    />
+
     <NModal v-model:show="showNewChatSettings">
       <div class="new-chat-settings-panel" role="dialog" aria-modal="true" :aria-label="t('chat.newChatSettings')">
         <header class="new-chat-settings-header">
@@ -4215,6 +4276,7 @@ watch(() => `${chatStore.activeSession?.id || ''}|${chatStore.activeSession?.mes
                 />
                 <WorkspaceDiffPreview
                   v-else-if="toolPanelStore.workspaceDiff"
+                  :compose-review="composeReview"
                   :custom-close="closeToolPanelOverlay"
                 />
                 <SubagentStreamPanel
@@ -4876,14 +4938,17 @@ watch(() => `${chatStore.activeSession?.id || ''}|${chatStore.activeSession?.mes
 }
 
 .chat-tool-panel {
-  position: relative;
-  flex: 0 0 auto;
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 0;
+  z-index: 85;
   min-width: 320px;
   max-width: 100%;
   max-inline-size: 100%;
   box-sizing: border-box;
   background: var(--theme-card-bg, $bg-card);
   border-inline-start: var(--border-width, 1px) solid $border-color;
+  box-shadow: var(--overlay-shadow);
   display: flex;
   min-height: 0;
   overflow: visible;
@@ -4891,22 +4956,22 @@ watch(() => `${chatStore.activeSession?.id || ''}|${chatStore.activeSession?.mes
 
 .tool-panel-enter-active,
 .tool-panel-leave-active {
-  overflow: hidden;
   pointer-events: none;
-  will-change: width, min-width, opacity;
+  will-change: transform, opacity;
   transition:
-    width 0.25s cubic-bezier(0.4, 0, 0.2, 1),
-    min-width 0.25s cubic-bezier(0.4, 0, 0.2, 1),
-    opacity 0.16s ease,
-    border-color 0.16s ease;
+    transform 0.25s cubic-bezier(0.4, 0, 0.2, 1),
+    opacity 0.16s ease;
 }
 
 .tool-panel-enter-from,
 .tool-panel-leave-to {
-  width: 0 !important;
-  min-width: 0;
+  transform: translateX(100%);
   opacity: 0;
-  border-inline-start-color: transparent;
+}
+
+.tool-panel-enter-from:dir(rtl),
+.tool-panel-leave-to:dir(rtl) {
+  transform: translateX(-100%);
 }
 
 .chat-tool-resize-handle {
@@ -4990,12 +5055,8 @@ watch(() => `${chatStore.activeSession?.id || ''}|${chatStore.activeSession?.mes
 
 @media (max-width: $breakpoint-mobile) {
   .chat-tool-panel {
-    position: absolute;
-    top: 0;
-    right: 0;
-    bottom: 0;
-    z-index: 70;
-    left: 0;
+    inset: 0;
+    z-index: 85;
     width: 100% !important;
     max-width: 100vw !important;
     max-inline-size: 100vw;
@@ -5007,24 +5068,6 @@ watch(() => `${chatStore.activeSession?.id || ''}|${chatStore.activeSession?.mes
 
   .chat-tool-resize-handle {
     display: none;
-  }
-
-  .tool-panel-enter-active,
-  .tool-panel-leave-active {
-    transition:
-      transform 0.25s cubic-bezier(0.4, 0, 0.2, 1),
-      opacity 0.16s ease;
-  }
-
-  .tool-panel-enter-from,
-  .tool-panel-leave-to {
-    width: 100% !important;
-    transform: translateX(100%);
-  }
-
-  .tool-panel-enter-from:dir(rtl),
-  .tool-panel-leave-to:dir(rtl) {
-    transform: translateX(-100%);
   }
 }
 

@@ -105,6 +105,8 @@ export interface Attachment {
 export interface Message {
   personTaskReturn?: import('@/api/person').PersonTaskReturn
   storedMessageId?: number
+  /** Keep mounted content (e.g. a playing video) when a live ID becomes a stored ID. */
+  renderKey?: string
   taskPlan?: TaskPlanSnapshot
   id: string
   role: 'user' | 'assistant' | 'system' | 'tool' | 'command'
@@ -127,6 +129,8 @@ export interface Message {
   // 不含 <think> 包裹标签；内容自身可以为多段纯文本。
   reasoning?: string
   queued?: boolean
+  safeInsertRunId?: string
+  steeringPending?: boolean
   systemType?: 'command' | 'error' | 'fork-divider' | 'tool-run'
   commandAction?: string
   commandData?: Record<string, unknown>
@@ -543,6 +547,12 @@ function uid(): string {
   return Date.now().toString(36) + Math.random().toString(36).slice(2, 8)
 }
 
+function assignPersistedMessageId(message: Message, persistedId: string) {
+  if (message.id === persistedId) return
+  message.renderKey ??= message.id
+  message.id = persistedId
+}
+
 export function alignWorkspaceChangeAssistantMessage(
   messages: Message[],
   change: WorkspaceRunChangeSummary | null | undefined,
@@ -559,7 +569,7 @@ export function alignWorkspaceChangeAssistantMessage(
   const message = messages.find(item => item.id === currentAssistantMessageId)
   const idAlreadyLoaded = messages.some(item => item.id === persistedAssistantMessageId)
   if (message && !idAlreadyLoaded) {
-    message.id = persistedAssistantMessageId
+    assignPersistedMessageId(message, persistedAssistantMessageId)
     return persistedAssistantMessageId
   }
   return idAlreadyLoaded ? persistedAssistantMessageId : currentAssistantMessageId
@@ -1151,6 +1161,13 @@ function mapHermesMessages(msgs: HermesMessage[], taskPlans: unknown[] = [], pre
     })
   }
   const restored = mergeTaskPlanMessages(result, taskPlans)
+  const renderKeys = new Map(previous.filter(m => m.renderKey).map(m => [m.id, m.renderKey]))
+  if (renderKeys.size) {
+    for (const message of restored) {
+      const key = renderKeys.get(message.id)
+      if (key) message.renderKey = key
+    }
+  }
   const restoredIds = new Set(restored.map(message => message.id))
   return mergeTaskPlanMessages(restored, previous.filter(message => message.taskPlan && restoredIds.has(message.id)).map(message => message.taskPlan))
 }
@@ -1489,6 +1506,7 @@ function createChatState(scopedSessionId?: string) {
   /** Inputs submitted locally that have not yet been acknowledged by the server. */
   const pendingUserMessageIds = new Map<string, Set<string>>()
   /** sessionId → server-owned safe-boundary insertion state */
+  const safeInsertRejection = ref<{ sessionId: string; generation?: string; unconfirmed?: boolean }>()
   const queueInsertionStates = ref<Map<string, QueueInsertionState>>(new Map())
   /** sessionId → queue ids that server reported as dequeued before the peer message arrived */
   const dequeuedQueueIds = ref<Map<string, Set<string>>>(new Map())
@@ -1553,6 +1571,14 @@ function createChatState(scopedSessionId?: string) {
   const isRunActive = computed(() => isStreaming.value)
   let loadSessionsRequestSequence = 0
   let switchSessionRequestSequence = 0
+  // All visible Bot transcripts share the same socket handlers and message cache.
+  let splitSessions = new Set<string>()
+  function setSplitSessions(ids: string[]) {
+    splitSessions = new Set(ids)
+  }
+  function isViewedSession(id: string) {
+    return activeSessionId.value === id || splitSessions.has(id)
+  }
   const olderMessageLoads = new WeakMap<Session, object>()
   let activeSelectionSequence = 0
   const reasoningEffortWriteChains = new Map<string, Promise<boolean>>()
@@ -1814,7 +1840,7 @@ function createChatState(scopedSessionId?: string) {
         target.messages.push(message)
       }
       if (message) {
-        if (persistedId && !target.messages.some(m => m !== message && m.id === persistedId)) message.id = persistedId
+        if (persistedId && !target.messages.some(m => m !== message && m.id === persistedId)) assignPersistedMessageId(message, persistedId)
         if (summary) message.runUsage = summary
         if (taskReturn) message.personTaskReturn = taskReturn
       }
@@ -1994,12 +2020,11 @@ function createChatState(scopedSessionId?: string) {
         }
       }
 
-      // Keep the active session even if the server no longer lists it (don't
-      // pull the rug out from under what the user is viewing).
+      // Private Bot sessions are absent from the ordinary session list. Keep
+      // every open transcript so incoming deltas still reach the same object.
       const activeId = activeSessionId.value
-      if (activeId && !incomingIds.has(activeId)) {
-        const keep = existingById.get(activeId)
-        if (keep) next.push(keep)
+      for (const session of existingById.values()) {
+        if (isViewedSession(session.id) && !incomingIds.has(session.id)) next.push(session)
       }
 
       sessions.value = next
@@ -2053,8 +2078,7 @@ function createChatState(scopedSessionId?: string) {
   }
 
   // Re-pull active session from server. Used on tab-visible events.
-  async function refreshActiveSession(options: { canApply?: () => boolean; latest?: boolean } = {}): Promise<boolean> {
-    const sid = activeSessionId.value
+  async function refreshActiveSession(options: { canApply?: () => boolean; latest?: boolean } = {}, sid = activeSessionId.value): Promise<boolean> {
     if (!sid) return false
     try {
       const target = sessions.value.find(s => s.id === sid)
@@ -2068,7 +2092,7 @@ function createChatState(scopedSessionId?: string) {
           Math.max(target.loadedMessageCount || LIVE_CHAT_MESSAGE_PAGE_SIZE, LIVE_CHAT_MESSAGE_PAGE_SIZE),
           LIVE_CHAT_MAX_LOADED_MESSAGES,
         )
-      const detail = await fetchSessionMessagesPage(sid, 0, limit, activeSession.value?.profile, sid.startsWith('person-main-') ? {} : undefined)
+      const detail = await fetchSessionMessagesPage(sid, 0, limit, target.profile, sid.startsWith('person-main-') ? {} : undefined)
       if (revision !== messageHistoryRevisions.get(sid) || options.canApply?.() === false) return false
       if (!detail) return false
       if ((target.personFlows?.timeline?.history_revision ?? -1) > (detail.personFlows?.timeline?.history_revision ?? Infinity)) return false
@@ -2179,14 +2203,15 @@ function createChatState(scopedSessionId?: string) {
     return session
   }
 
-  async function switchSession(sessionId: string, focusId?: string | null) {
+  async function switchSession(sessionId: string, focusId?: string | null, reuseVisible = false) {
     const generation = runtimeGeneration
     activeSelectionSequence++
     const requestSequence = ++switchSessionRequestSequence
     const isCurrentSelection = () => generation === runtimeGeneration
       && activeSessionId.value === sessionId
       && requestSequence === switchSessionRequestSequence
-    clearThinkingObservationFor(sessionId)
+    const isCurrentLoad = () => generation === runtimeGeneration && isViewedSession(sessionId)
+      && messageLoadRequests.value.get(sessionId) === requestSequence
     activeSessionId.value = sessionId
     focusMessageId.value = focusId ?? null
     if (!scopedSessionId) {
@@ -2198,6 +2223,8 @@ function createChatState(scopedSessionId?: string) {
     clearSessionCompletedUnread(sessionId)
 
     if (!activeSession.value) return false
+    if (reuseVisible && !focusId && (activeSession.value.messagesLoaded || isLoadingMessages.value)) return true
+    clearThinkingObservationFor(sessionId)
     // Saved contexts: load this chat's context back in Argos while you read, so your next message starts fast.
     if ((activeSession.value.messageCount ?? 1) > 0) void warmChatContext(sessionId).catch(() => {})
 
@@ -2215,12 +2242,7 @@ function createChatState(scopedSessionId?: string) {
         const timeout = setTimeout(() => reject(new Error('resume timeout')), 15_000)
         resumeSession(sessionId, (data) => {
           clearTimeout(timeout)
-          if (
-            data.session_id !== sessionId
-            || generation !== runtimeGeneration
-            || activeSessionId.value !== sessionId
-            || requestSequence !== switchSessionRequestSequence
-          ) {
+          if (data.session_id !== sessionId || !isCurrentLoad()) {
             resolve()
             return
           }
@@ -2282,7 +2304,7 @@ function createChatState(scopedSessionId?: string) {
               target.title = t + (firstUser.content.length > 40 ? '...' : '')
             }
           }
-          activeSession.value = target
+          if (activeSessionId.value === sessionId) activeSession.value = target
           // Process replayed events (compression state etc.)
           if (data.events?.length) {
             for (const evt of data.events) {
@@ -2379,12 +2401,9 @@ function createChatState(scopedSessionId?: string) {
       console.error('Failed to load session messages via resume:', err)
       if (isCurrentSelection()) focusMessageId.value = null
     } finally {
+      const reconnect = isCurrentLoad()
       endMessageLoad(sessionId, requestSequence)
-    }
-
-    // Resume in-flight run event listeners if needed
-    if (generation === runtimeGeneration && activeSessionId.value === sessionId && requestSequence === switchSessionRequestSequence) {
-      resumeServerWorkingRun(sessionId, backgroundPendingOnResume > 0, !serverWorking.value.has(sessionId))
+      if (reconnect) resumeServerWorkingRun(sessionId, backgroundPendingOnResume > 0, !serverWorking.value.has(sessionId))
     }
     return loaded
   }
@@ -2552,28 +2571,28 @@ function createChatState(scopedSessionId?: string) {
     return true
   }
 
+  function removeArchivedSessions(ids: string[]) {
+    const archived = new Set(ids)
+    for (const id of archived) {
+      setBackgroundPending(id, 0)
+      clearMessageReference(id)
+      setAbortState(id, null)
+      clearSessionCompletedUnread(id)
+    }
+    sessions.value = sessions.value.filter(s => !archived.has(s.id))
+    if (activeSessionId.value && archived.has(activeSessionId.value)) {
+      if (sessions.value.length > 0) return switchSession(sessions.value[0].id)
+      clearActiveSession()
+    }
+  }
+
   async function archiveSession(sessionId: string): Promise<boolean> {
     const target = sessions.value.find(s => s.id === sessionId)
     const ok = await archiveSessionApi(sessionId)
     if (!ok) return false
-    setBackgroundPending(sessionId, 0)
-    sessions.value = sessions.value.filter(s => s.id !== sessionId)
-    clearMessageReference(sessionId)
-    setAbortState(sessionId, null)
-    if (completedUnreadSessions.value.has(sessionId)) {
-      const next = new Set(completedUnreadSessions.value)
-      next.delete(sessionId)
-      completedUnreadSessions.value = next
-    }
-    if (activeSessionId.value === sessionId) {
-      if (sessions.value.length > 0) {
-        await switchSession(sessions.value[0].id)
-      } else {
-        clearActiveSession()
-      }
-    } else if (target) {
-      await refreshSessionListOnly(sessionProfileFilter.value)
-    }
+    const wasActive = activeSessionId.value === sessionId
+    await removeArchivedSessions([sessionId])
+    if (!wasActive && target) await refreshSessionListOnly(sessionProfileFilter.value)
     return true
   }
 
@@ -3065,17 +3084,8 @@ function createChatState(scopedSessionId?: string) {
     const content = message ? `Error: ${message}` : 'Run failed'
     const msgs = getSessionMsgs(sessionId)
     const last = msgs[msgs.length - 1]
-    if (last?.isStreaming) {
-      // If the streaming message already has substantial content (the assistant
-      // produced a meaningful reply before the error), don't overwrite it —
-      // just close the stream and append a separate error message. Only
-      // overwrite when the message is still empty or trivially short, meaning
-      // the run failed before producing useful output.
-      const hasSubstantialContent = (last.content || '').trim().length > 100
-      if (hasSubstantialContent) {
-        updateMessage(sessionId, last.id, { isStreaming: false })
-        // fall through to append a separate error message
-      } else {
+    if (last?.role === 'assistant' && last.isStreaming) {
+      if (!last.content?.trim()) {
         updateMessage(sessionId, last.id, {
           role: 'assistant',
           content,
@@ -3084,6 +3094,7 @@ function createChatState(scopedSessionId?: string) {
         })
         return
       }
+      updateMessage(sessionId, last.id, { isStreaming: false })
     }
     if (last?.role === 'assistant' && last.systemType === 'error' && last.content === content) return
     addMessage(sessionId, {
@@ -3303,18 +3314,25 @@ function createChatState(scopedSessionId?: string) {
   }
 
   function removeQueuedMessage(sessionId: string, messageId: string) {
-    if (!dropQueuedUserMessage(sessionId, messageId)) return
+    // A hook can claim the item while cancellation is in flight. Keep the
+    // original text for the authoritative dequeue event in that case.
+    const insertion = queueInsertionStates.value.get(sessionId)
+    const awaitingSteering = insertion?.runtime === 'antigravity' && insertion.queueId === messageId && insertion.guarantee === 'strict'
+    if (!awaitingSteering && !dropQueuedUserMessage(sessionId, messageId)) return
     getChatRunSocket(runtimeTransport())?.emit('cancel_queued_run', {
       session_id: sessionId,
       queue_id: messageId,
     })
   }
 
-  function insertQueuedMessage(sessionId: string, messageId: string) {
-    if (!(queuedUserMessages.value.get(sessionId) || []).some(message => message.id === messageId)) return
+  function insertQueuedMessage(sessionId: string, messageId: string, mode: 'safe' | 'immediate' = 'immediate') {
+    const message = queuedUserMessages.value.get(sessionId)?.find(item => item.id === messageId)
+    if (!message || queueInsertionStates.value.has(sessionId) || (mode === 'safe' && !message.safeInsertRunId)) return
     getChatRunSocket(runtimeTransport())?.emit('insert_queued_run', {
-      session_id: sessionId,
-      queue_id: messageId,
+      session_id: sessionId, mode,
+      ...(mode === 'safe'
+        ? { safe_queue_id: messageId, expected_run_id: message.safeInsertRunId }
+        : { queue_id: messageId }),
     })
   }
 
@@ -3353,6 +3371,10 @@ function createChatState(scopedSessionId?: string) {
   function handleQueueInsertionUpdated(evt: RunEvent) {
     const sid = evt.session_id
     if (!sid) return
+    if (evt.phase === 'cancelled' && evt.guarantee === 'strict'
+      && evt.reason !== 'queued_message_removed' && evt.reason !== 'queue_empty' && evt.reason !== 'hard_stop') {
+      safeInsertRejection.value = { sessionId: sid, generation: evt.generation, unconfirmed: evt.reason === 'delivery_unconfirmed' }
+    }
     replaceQueueInsertionState(sid, evt)
   }
 
@@ -3373,6 +3395,8 @@ function createChatState(scopedSessionId?: string) {
         content,
         timestamp,
         queued: true,
+        steeringPending: peer.steering_pending === true,
+        safeInsertRunId: typeof peer.safe_insert_run_id === 'string' ? peer.safe_insert_run_id : undefined,
         systemType: role === 'command' ? 'command' as const : undefined,
       }]
     })
@@ -3943,18 +3967,20 @@ function createChatState(scopedSessionId?: string) {
       }
       return
     }
-    if (activeSession.value?.personFlows?.timeline?.has_newer) {
-      await refreshActiveSession({latest:true})
-      if (generation !== runtimeGeneration || activeSessionId.value !== sid) return
+    // Uploads and model discovery may finish after focus moves to another pane.
+    const sendingSession = activeSession.value
+    if (sendingSession?.personFlows?.timeline?.has_newer) {
+      await refreshActiveSession({ latest: true }, sid)
+      if (generation !== runtimeGeneration || !isViewedSession(sid)) return
     }
-    const shouldSendInitialSessionConfig = activeSession.value
-      ? activeSession.value.messageCount == null || activeSession.value.messageCount === 0
+    const shouldSendInitialSessionConfig = sendingSession
+      ? sendingSession.messageCount == null || sendingSession.messageCount === 0
       : false
-    const isProviderAgent = isProviderAgentSession(activeSession.value)
-    const isBuiltinSlashCommand = !attachments?.length && isBuiltinEkkoSession(activeSession.value) && isKnownEkkoSessionCommand(trimmedContent)
+    const isProviderAgent = isProviderAgentSession(sendingSession)
+    const isBuiltinSlashCommand = !attachments?.length && isBuiltinEkkoSession(sendingSession) && isKnownEkkoSessionCommand(trimmedContent)
     const isBridgeSlashCommand = !isProviderAgent && isKnownBridgeSessionCommand(trimmedContent)
     // "/yolo" in a coding-agent chat answers at once, also mid-turn (it can approve what the agent waits on).
-    const isCodingAgentYoloCommand = !attachments?.length && isProviderAgent && isExternalCodingAgentSession(activeSession.value)
+    const isCodingAgentYoloCommand = !attachments?.length && isProviderAgent && isExternalCodingAgentSession(sendingSession)
       && /^\/yolo\s*$/i.test(trimmedContent)
     const isSessionSlashCommand = isBridgeSlashCommand || isBuiltinSlashCommand || isCodingAgentYoloCommand || isRunLimitsCommand
     const isBridgeCompressCommand = isBridgeSlashCommand && /^\/compress(?:\s|$)/i.test(trimmedContent)
@@ -4065,22 +4091,22 @@ function createChatState(scopedSessionId?: string) {
       const appStore = useAppStore()
       await appStore.waitForModelsForRun()
       if (generation !== runtimeGeneration || pendingAttachmentSend?.controller.signal.aborted) return
-      const sessionModel = activeSession.value?.model || appStore.selectedModel
-      const sessionProvider = activeSession.value?.provider || appStore.selectedProvider
-      const sessionProfile = activeSession.value?.profile || useProfilesStore().activeProfileName || undefined
+      const sessionModel = sendingSession?.model || appStore.selectedModel
+      const sessionProvider = sendingSession?.provider || appStore.selectedProvider
+      const sessionProfile = sendingSession?.profile || useProfilesStore().activeProfileName || undefined
       const profileModelGroups = sessionProfile
         ? appStore.profileModelGroups.find(entry => entry.profile === sessionProfile)?.groups
         : undefined
       const runModelGroups = profileModelGroups?.length ? profileModelGroups : appStore.modelGroups
       const providerGroup = runModelGroups.find(group => group.provider === sessionProvider)
-      const storedSource = activeSession.value?.source
+      const storedSource = sendingSession?.source
       const sessionSource: StartRunRequest['source'] = storedSource === 'global_agent'
         ? 'global_agent'
         : storedSource === 'workflow'
           ? 'workflow'
         : storedSource === 'group_chat'
           ? 'group_chat'
-        : isBuiltinEkkoSession(activeSession.value)
+        : isBuiltinEkkoSession(sendingSession)
           ? 'builtin_agent'
         : isProviderAgent
           ? 'coding_agent'
@@ -4090,16 +4116,16 @@ function createChatState(scopedSessionId?: string) {
       const isCodingAgentExecution = sessionSource === 'builtin_agent' || sessionSource === 'coding_agent'
         || ((sessionSource === 'workflow' || sessionSource === 'group_chat' || sessionSource === 'global_agent') && isProviderAgent)
       const codingAgentId: ChatCodingAgentId =
-        (isBuiltinEkkoSession(activeSession.value) ? 'ekko-agent' : activeSession.value?.codingAgentId) ||
-        agentToCodingAgentId(activeSession.value?.agent) ||
+        (isBuiltinEkkoSession(sendingSession) ? 'ekko-agent' : sendingSession?.codingAgentId) ||
+        agentToCodingAgentId(sendingSession?.agent) ||
         'claude-code'
-      const codingAgentMode = codingAgentId === 'ekko-agent' ? 'scoped' : activeSession.value?.codingAgentMode || 'scoped'
+      const codingAgentMode = codingAgentId === 'ekko-agent' ? 'scoped' : sendingSession?.codingAgentMode || 'scoped'
       const codingAgentApiMode = isCodingAgentExecution && codingAgentMode !== 'global'
         ? normalizeCodingAgentApiMode(
-            activeSession.value?.apiMode || providerGroup?.api_mode,
+            sendingSession?.apiMode || providerGroup?.api_mode,
             inferCodingAgentApiMode(
               sessionProvider || providerGroup?.provider,
-              activeSession.value?.baseUrl || providerGroup?.base_url,
+              sendingSession?.baseUrl || providerGroup?.base_url,
             ),
           )
         : undefined
@@ -4109,7 +4135,7 @@ function createChatState(scopedSessionId?: string) {
         session_id: sid,
         profile: sessionProfile,
         model: isCodingAgentExecution
-          ? (codingAgentMode === 'global' ? (activeSession.value?.model ?? '') : sessionModel || undefined)
+          ? (codingAgentMode === 'global' ? (sendingSession?.model ?? '') : sessionModel || undefined)
           : shouldSendInitialSessionConfig ? sessionModel || undefined : undefined,
         provider: isCodingAgentExecution
           ? (codingAgentMode === 'global' ? undefined : sessionProvider || undefined)
@@ -4119,33 +4145,33 @@ function createChatState(scopedSessionId?: string) {
           models: group.models,
         })),
         queue_id: userMsg.id,
-        workspace: activeSession.value?.workspace || undefined,
-        category_id: activeSession.value?.categoryId ?? null,
+        workspace: sendingSession?.workspace || undefined,
+        category_id: sendingSession?.categoryId ?? null,
         source: sessionSource,
         ...(runtimeMode.value === 'global_agent' ? { session_source: 'global_agent' as const } : {}),
         ...(sessionSource === 'workflow' ? { session_source: 'workflow' as const } : {}),
         ...(isCodingAgentExecution
           ? {
               ...(codingAgentId === 'ekko-agent' ? { agent_id: 'ekko-agent' as const } : { coding_agent_id: codingAgentId }),
-              agent_preset: activeSession.value?.agentPreset,
+              agent_preset: sendingSession?.agentPreset,
               mode: codingAgentMode,
-              baseUrl: codingAgentMode === 'global' ? undefined : activeSession.value?.baseUrl || providerGroup?.base_url || undefined,
-              apiKey: codingAgentMode === 'global' ? undefined : activeSession.value?.apiKey || providerGroup?.api_key || undefined,
+              baseUrl: codingAgentMode === 'global' ? undefined : sendingSession?.baseUrl || providerGroup?.base_url || undefined,
+              apiKey: codingAgentMode === 'global' ? undefined : sendingSession?.apiKey || providerGroup?.api_key || undefined,
               apiMode: codingAgentApiMode,
             }
           : {}),
         // An absent override preserves the agent's native reasoning setting.
         reasoning_effort: isCodingAgentExecution && codingAgentMode === 'global'
-          ? (activeSession.value?.reasoningEffort ?? '')
-          : (activeSession.value?.reasoningEffort || undefined),
+          ? (sendingSession?.reasoningEffort ?? '')
+          : (sendingSession?.reasoningEffort || undefined),
         permission_mode: runtimeMode.value === 'global_agent' || sessionSource === 'workflow' || sessionSource === 'group_chat'
           ? 'full_access'
-          : (activeSession.value?.permissionMode || 'ask'),
-        push_enabled: activeSession.value?.pushEnabled !== false,
+          : (sendingSession?.permissionMode || 'ask'),
+        push_enabled: sendingSession?.pushEnabled !== false,
         ...replyStyleRunField(),
       }
-      if (shouldSendInitialSessionConfig && activeSession.value) {
-        activeSession.value.messageCount = Math.max(activeSession.value.messageCount || 0, 1)
+      if (shouldSendInitialSessionConfig && sendingSession) {
+        sendingSession.messageCount = Math.max(sendingSession.messageCount || 0, 1)
       }
 
       // Helper to clean up this session's stream state
@@ -4362,6 +4388,7 @@ function createChatState(scopedSessionId?: string) {
               break
 
             case 'run.queued': {
+              if (evt.steered) closeStreamingAssistant()
               handleRunQueuedEvent(sid, evt)
               break
             }
@@ -5019,6 +5046,7 @@ function createChatState(scopedSessionId?: string) {
       if (eventRunMarker) activeRunMarker = eventRunMarker
       switch (evt.event) {
         case 'run.queued': {
+          if (evt.steered) closeStreamingAssistant()
           handleRunQueuedEvent(sid, evt)
           break
         }
@@ -5600,7 +5628,7 @@ function createChatState(scopedSessionId?: string) {
     if (evt.event === 'approval.resolved') return clearPendingApproval(evt)
     if (evt.event === 'clarify.requested') return setPendingClarify(evt)
     if (evt.event === 'clarify.resolved') return clearPendingClarify(evt)
-    if (!sid || activeSessionId.value !== sid || !activeSession.value) return
+    if (!sid || !isViewedSession(sid) || !activeSession.value) return
 
     const peer = evt.message
     const content = typeof peer?.content === 'string' ? peer.content : ''
@@ -5656,7 +5684,7 @@ function createChatState(scopedSessionId?: string) {
   disposeSubscription(onPeerUserMessage(handlePeerUserMessage))
   const stopUnobservedRuns = onUnobservedRunStarted(evt => {
     const sid = evt.session_id
-    if (!sid || sid !== activeSessionId.value || !activeSession.value) return
+    if (!sid || !isViewedSession(sid) || !activeSession.value) return
     // Reattach before dispatching run.started so an autonomous callback can stream immediately.
     resumeServerWorkingRun(sid, true, true)
   })
@@ -5668,7 +5696,7 @@ function createChatState(scopedSessionId?: string) {
       handleSessionCommandEvent(evt)
       return
     }
-    if (!sid || activeSessionId.value !== sid || !activeSession.value) return
+    if (!sid || !isViewedSession(sid) || !activeSession.value) return
     const shouldAttachToStartedRun = (evt as any).started === true && (evt as any).terminal === false
     handleSessionCommandEvent(evt)
     if (shouldAttachToStartedRun) {
@@ -5681,7 +5709,7 @@ function createChatState(scopedSessionId?: string) {
   disposeSubscription(onPersonUpdated(event => {
     if (!event.session_id || !event.personFlows) return
     const target = sessions.value.find(session => session.id === event.session_id)
-    if (target && applyPersonFlowUpdate(target,event.personFlows) && activeSessionId.value === target.id) void refreshActiveSession()
+    if (target && applyPersonFlowUpdate(target,event.personFlows) && isViewedSession(target.id)) void refreshActiveSession({}, target.id)
   }))
 
   disposeSubscription(onSessionTitleUpdated(applyGeneratedSessionTitle))
@@ -5706,10 +5734,8 @@ function createChatState(scopedSessionId?: string) {
     }
   }))
 
-  function stopStreaming() {
-    const sid = activeSessionId.value
-    if (!sid) return
-    if (isAborting.value) return
+  function stopStreaming(sid = activeSessionId.value) {
+    if (!sid || abortStates.value.get(sid)?.aborting) return
     clearPendingInteractions(sid)
     const pendingAttachmentSend = pendingAttachmentSends.get(sid)
     if (pendingAttachmentSend) {
@@ -5760,13 +5786,14 @@ function createChatState(scopedSessionId?: string) {
         // Telegram, another device) appear without a manual reload.
         void refreshSessionListOnly()
       }
-      if (document.visibilityState === 'visible' && activeSessionId.value && !isStreaming.value) {
-        const sid = activeSessionId.value
-        if (sid && !streamStates.value.has(sid)) {
+      if (document.visibilityState !== 'visible') return
+      for (const sid of new Set([activeSessionId.value, ...splitSessions])) {
+        const target = sessions.value.find(session => session.id === sid)
+        if (sid && target && !isSessionLive(sid) && !messageLoadRequests.value.has(sid)) {
           // Re-load messages via resume (server loads from DB)
           const generation = runtimeGeneration
           resumeSession(sid, (data) => {
-            if (generation !== runtimeGeneration || data.session_id !== sid || activeSessionId.value !== sid) return
+            if (generation !== runtimeGeneration || data.session_id !== sid || !isViewedSession(sid) || isSessionLive(sid)) return
             if (data.isWorking) {
               serverWorking.value.add(sid)
             } else {
@@ -5780,24 +5807,24 @@ function createChatState(scopedSessionId?: string) {
             }
             if (!data.isWorking) setCompressionState(sid, null)
             applyResumedSessionSettings(data)
-            if (activeSession.value) applySessionTokenUsage(activeSession.value, data)
-            if (Array.isArray(data.messages) && activeSession.value && !preservePersonTimelineWindow(activeSession.value,data.personFlows)) {
+            applySessionTokenUsage(target, data)
+            if (Array.isArray(data.messages) && !preservePersonTimelineWindow(target,data.personFlows)) {
               if (typeof data.workspace === 'string') {
-                activeSession.value.workspace = data.workspace.trim() || null
-                activeSession.value.isLocalOnly = false
+                target.workspace = data.workspace.trim() || null
+                target.isLocalOnly = false
               }
-              activeSession.value.messages = mapHermesMessages(data.messages as any[], data.taskPlans, activeSession.value.messages)
-              activeSession.value.messagesLoaded = true
+              target.messages = mapHermesMessages(data.messages as any[], data.taskPlans, target.messages)
+              target.messagesLoaded = true
               restorePersistedSubagentStreams(sid)
               setWorkspaceRunChanges(sid, data.workspaceRunChanges || [])
-              activeSession.value.loadedMessageCount = data.messageLoadedCount ?? data.messages.length
-              activeSession.value.messageTotal = data.messageTotal ?? activeSession.value.messageCount ?? activeSession.value.loadedMessageCount
-              activeSession.value.messageCount = activeSession.value.messageTotal
-              activeSession.value.hasMoreBefore = data.hasMoreBefore ?? activeSession.value.loadedMessageCount < activeSession.value.messageTotal
-              if (!applyPersonTimelinePage(activeSession.value,data.personFlows,activeSession.value.messages) && data.personFlows) activeSession.value.personFlows=data.personFlows
+              target.loadedMessageCount = data.messageLoadedCount ?? data.messages.length
+              target.messageTotal = data.messageTotal ?? target.messageCount ?? target.loadedMessageCount
+              target.messageCount = target.messageTotal
+              target.hasMoreBefore = data.hasMoreBefore ?? target.loadedMessageCount < target.messageTotal
+              if (!applyPersonTimelinePage(target,data.personFlows,target.messages) && data.personFlows) target.personFlows=data.personFlows
             }
             resumeServerWorkingRun(sid, (data.backgroundPending || 0) > 0, !data.isWorking)
-          }, activeSession.value?.profile, runtimeTransport())
+          }, target.profile, runtimeTransport())
         }
       }
     }
@@ -6028,8 +6055,36 @@ function createChatState(scopedSessionId?: string) {
     window.dispatchEvent(event)
   }
 
+  function sessionView(id: () => string) {
+    const session = computed(() => sessions.value.find(item => item.id === id()) ?? null)
+    return {
+      get activeSessionId() { return id() },
+      get activeSession() { return session.value },
+      get messages() { return session.value?.messages ?? [] },
+      get focusMessageId() { return activeSessionId.value === id() ? focusMessageId.value : null },
+      get isStreaming() { return isSessionLive(id()) },
+      get isRunActive() { return isSessionLive(id()) },
+      get isLoadingMessages() { return messageLoadRequests.value.has(id()) },
+      get isForkPending() { return pendingForkCommands.value.has(id()) },
+      get compressionState() { return compressionStates.value.get(id()) ?? null },
+      get abortState() { return abortStates.value.get(id()) ?? null },
+      get isAborting() { return abortStates.value.get(id())?.aborting === true },
+      get activeMessageReference() { return messageReferences.value.get(id()) ?? null },
+      get activePendingApproval() { return pendingApprovals.value.get(id()) ?? null },
+      get activePendingClarify() { return pendingClarifies.value.get(id()) ?? null },
+      stopStreaming: () => stopStreaming(id()),
+      refreshActiveSession: (options?: Parameters<typeof refreshActiveSession>[0]) => refreshActiveSession(options, id()),
+      respondApproval: (choice: Parameters<typeof respondApproval>[0]) =>
+        respondApprovalFor(id(), pendingApprovals.value.get(id())?.approvalId ?? '', choice),
+      respondToClarify: (response: string) =>
+        respondToClarifyFor(id(), pendingClarifies.value.get(id())?.clarifyId ?? '', response),
+    }
+  }
+
   return {
     sessions,
+    sessionView,
+    setSplitSessions,
     runtimeMode,
     activeSessionId,
     activeSession,
@@ -6053,6 +6108,7 @@ function createChatState(scopedSessionId?: string) {
     queuedUserMessages,
     cancelledAttachmentDrafts,
     queueInsertionStates,
+    safeInsertRejection,
     activeMessageReference,
     pendingApprovals,
     applyPendingInboxEvent,
@@ -6082,6 +6138,7 @@ function createChatState(scopedSessionId?: string) {
     clearProviderFromSessions,
     deleteSession,
     archiveSession,
+    removeArchivedSessions,
     sendMessage,
     stopStreaming,
     respondApproval,
@@ -6119,6 +6176,15 @@ export const useChatStore = Object.assign((...args: Parameters<typeof useDefault
   const scoped = hasInjectionContext() ? inject(chatStoreContext, null) : null
   return scoped || useDefaultChatStore(...args)
 }, { $id: useDefaultChatStore.$id })
+
+/** Bind the shared chat components to one transcript without registering a second socket listener. */
+export function provideChatSession(id: () => string): ChatStore {
+  const store = useChatStore()
+  const selection = store.sessionView(id) satisfies Partial<ChatStore>
+  const view: ChatStore = Object.create(store, Object.getOwnPropertyDescriptors(selection))
+  provide(chatStoreContext, view)
+  return view
+}
 
 /** A task drawer owns its selection and subscriptions without changing the main chat. */
 export function provideScopedChatStore(sessionId: string): ChatStore {

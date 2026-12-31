@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { useMessage } from 'naive-ui'
 import { useI18n } from 'vue-i18n'
+import { downloadPreviewImage } from '@/api/studio/download'
+import ImageDownloadMenu from '../files/ImageDownloadMenu.vue'
 import PinComment from '@/components/common/PinComment.vue'
 import { imageName, pinCommentTarget } from '@/utils/pin-comment'
 
@@ -14,6 +17,22 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const message = useMessage()
+const menu = ref<InstanceType<typeof ImageDownloadMenu> | null>(null)
+const downloading = ref(false)
+
+async function handleDownload() {
+  if (downloading.value) return
+  downloading.value = true
+  try {
+    await downloadPreviewImage(props.src, props.alt)
+  } catch {
+    message.error(t('download.downloadFailed'))
+  } finally {
+    downloading.value = false
+  }
+}
+
 // Comment mode: clicks pin comments on the image instead of closing it (utils/pin-comment.ts).
 const commenting = ref(false)
 const status = ref('')
@@ -21,15 +40,16 @@ const canComment = computed(() => !!pinCommentTarget.value)
 const name = computed(() => imageName(props.src, props.alt))
 
 function handleKeydown(event: KeyboardEvent) {
-  if (event.key === 'Escape') emit('close')
+  if (event.key === 'Escape' && !menu.value?.visible) emit('close')
 }
 
 function onImageClick() {
   if (!commenting.value) emit('close')
 }
 
-onMounted(() => window.addEventListener('keydown', handleKeydown))
-onUnmounted(() => window.removeEventListener('keydown', handleKeydown))
+// Check the menu before the dropdown handles Escape and dismisses itself.
+onMounted(() => window.addEventListener('keydown', handleKeydown, true))
+onUnmounted(() => window.removeEventListener('keydown', handleKeydown, true))
 </script>
 
 <template>
@@ -58,8 +78,9 @@ onUnmounted(() => window.removeEventListener('keydown', handleKeydown))
         <span class="image-preview-status" role="status" aria-live="polite">{{ status }}</span>
       </div>
       <PinComment :name="name" :active="commenting" @sent="status = t('pinComment.sent')" @error="message => status = message">
-        <img :src="src" :alt="alt" class="image-preview-img" @click="onImageClick" />
+        <img :src="src" :alt="alt" class="image-preview-img" @contextmenu.prevent.stop="menu?.open($event)" @click="onImageClick" />
       </PinComment>
+      <ImageDownloadMenu ref="menu" :downloading="downloading" @download="handleDownload" />
     </div>
   </Teleport>
 </template>
@@ -70,7 +91,8 @@ onUnmounted(() => window.removeEventListener('keydown', handleKeydown))
 .image-preview-overlay {
   position: fixed;
   inset: 0;
-  z-index: 9999;
+  // Keep the preview below its dropdown and Naive UI's message layer.
+  z-index: 5500;
   display: flex;
   align-items: center;
   justify-content: center;

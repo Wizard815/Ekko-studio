@@ -1,8 +1,11 @@
 import { defineStore } from 'pinia'
-import { ref } from 'vue'
+import { onScopeDispose, ref } from 'vue'
+import { onAuthInvalidated } from '@/api/auth-invalidation'
+import { reviewKey, type ReviewDraft } from '@/utils/hermes/workspace-review'
 import {
   fetchWorkspaceRunChangeFile,
   type WorkspaceRunChangeFileSummary,
+  type WorkspaceRunChangeSummary,
 } from '@/api/studio/sessions'
 
 export interface WorkspaceDiffPanelState {
@@ -15,6 +18,7 @@ export interface WorkspaceDiffPanelState {
     session_id?: string
     change_id?: string
   }
+  change?: WorkspaceRunChangeSummary
   workspace: string
   patch: string
   loading: boolean
@@ -34,13 +38,26 @@ export const useToolPanelStore = defineStore('hermes-tool-panel', () => {
   function closeArtifact(): void {
     artifact.value = null
   }
+  const reviews = ref(new Map<string, ReviewDraft>())
   let requestGeneration = 0
 
-  async function openWorkspaceDiff(file: WorkspaceRunChangeFileSummary, workspace = ''): Promise<void> {
+  onScopeDispose(onAuthInvalidated(() => {
+    reviews.value.clear()
+    closeWorkspaceDiff()
+  }))
+
+  function reviewFor(change: WorkspaceRunChangeSummary): ReviewDraft | undefined {
+    return reviews.value.get(reviewKey(change))
+  }
+
+  async function openWorkspaceDiff(file: WorkspaceRunChangeFileSummary, change: WorkspaceRunChangeSummary): Promise<void> {
+    if (file.session_id !== change.session_id || file.change_id !== change.change_id) return
+    if (!reviewFor(change)) reviews.value.set(reviewKey(change), { viewed: new Set(), comments: [] })
     const generation = ++requestGeneration
     workspaceDiff.value = {
       file,
-      workspace,
+      change,
+      workspace: change.workspace || '',
       patch: '',
       loading: !file.binary,
       unavailable: false,
@@ -88,6 +105,8 @@ export const useToolPanelStore = defineStore('hermes-tool-panel', () => {
     artifact,
     openArtifact,
     closeArtifact,
+    reviews,
+    reviewFor,
     openWorkspaceDiff,
     openInlineWorkspaceDiff,
     closeWorkspaceDiff,

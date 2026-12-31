@@ -74,6 +74,7 @@ export interface AgentBridgeResponse {
 }
 
 export interface AgentBridgeChatStarted extends AgentBridgeResponse {
+  boundary_supported?: boolean
   run_id: string
   session_id: string
   status: AgentBridgeStatus
@@ -266,6 +267,11 @@ export class AgentBridgeError extends Error {
   response?: unknown
 }
 
+export function isAgentBridgeConnectionError(err: unknown): boolean {
+  const code = (err as NodeJS.ErrnoException | null)?.code
+  return !!code && ['ECONNREFUSED', 'ENOENT', 'ECONNRESET', 'EPIPE', 'ETIMEDOUT'].includes(code)
+}
+
 export class AgentBridgeClient {
   private readonly configuredEndpoint?: string
   get endpoint(): string {
@@ -394,7 +400,7 @@ export class AgentBridgeClient {
       try {
         return await this.connectSocketOnce()
       } catch (err) {
-        if (!this.isRetryableConnectError(err) || Date.now() >= deadline) {
+        if (!isAgentBridgeConnectionError(err) || Date.now() >= deadline) {
           throw err
         }
         await delay(100)
@@ -696,6 +702,13 @@ export class AgentBridgeClient {
       session_id: sessionId,
       message,
       ...(profile ? { profile } : {}),
+    })
+  }
+
+  interruptForeground(sessionId: string, expectedRunId: string, profile?: string): Promise<AgentBridgeResponse> {
+    return this.request({
+      action: 'interrupt_foreground',
+      session_id: sessionId, expected_run_id: expectedRunId, ...(profile ? { profile } : {}),
     })
   }
 

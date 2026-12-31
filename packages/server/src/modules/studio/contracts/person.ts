@@ -23,6 +23,10 @@ export interface PersonTaskOrigin {
   sessionId: string
   runId: string
   messages: AgentMessage[]
+  /** Live tool call only. Discarded before persisting the dispatch. */
+  turnSignal?: AbortSignal
+  /** Set by the host only on a live user message in the main conversation. */
+  userTurnStartedAt?: number
   returnExecutionId?: string
   /** Host identity for an acceptance decision returned after the initial worker callback. */
   acceptanceReturnId?: string
@@ -49,6 +53,7 @@ export interface PersonSettings {
   taskTimeoutMinutes: number
 }
 export interface PersonTask {
+  manual_control?: number
   id: string
   session_id: string
   session_title?: string
@@ -83,6 +88,10 @@ export interface PersonExecution {
   id: string; task_id: string; owner_user_id: number; requirements_revision: number
   state: PersonRunState; input_json: string; session_id: string; selection_json: string; output: string
   error: string; generation: number
+  /** Explicit Stop control, independent of the runtime's terminal state. */
+  stop_requested?: number
+  /** Only this active execution may claim the queued Bot input for automatic safe insertion. */
+  auto_insert_for?: string
   lease_until: number; created_at: number; updated_at: number; occurrence_id: string | null
   queue_priority?: number; insertion_queue_id?: string; insertion_phase?: string; insertion_error?: string
 }

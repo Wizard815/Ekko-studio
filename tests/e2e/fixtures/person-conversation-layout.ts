@@ -3,7 +3,7 @@ import { createPinia } from 'pinia'
 import { createRouter, createMemoryHistory, RouterView } from 'vue-router'
 import { NConfigProvider, NMessageProvider, NDialogProvider, darkTheme } from 'naive-ui'
 import PersonView from '../../../packages/client/src/views/hermes/PersonView.vue'
-import { useChatStore } from '../../../packages/client/src/stores/hermes/chat'
+import { alignWorkspaceChangeAssistantMessage, useChatStore } from '../../../packages/client/src/stores/hermes/chat'
 import { useFilesStore } from '../../../packages/client/src/stores/hermes/files'
 import { useSettingsStore } from '../../../packages/client/src/stores/hermes/settings'
 import { i18nReady } from '../../../packages/client/src/i18n'
@@ -25,6 +25,6 @@ if (!new URLSearchParams(location.search).has('resume')) chat.switchSession = as
   // Restore cached messages immediately, independently of the Person snapshot.
   chat.activeSession = chat.sessions.find(session => session.id === id) || null
 }
-chat.sendMessage = async text => { sent.push(text) }
-;(window as any).personWorkspaceFixture = { sent, router, chat, theme, files: useFilesStore(pinia), settings: useSettingsStore(pinia) }
+if (!new URLSearchParams(location.search).has('live')) chat.sendMessage = async text => { sent.push(text) }
+;(window as any).personWorkspaceFixture = { sent, router, chat, theme, files: useFilesStore(pinia), settings: useSettingsStore(pinia), alignWorkspaceChangeAssistantMessage }
 await router.isReady(); app.mount('#app')

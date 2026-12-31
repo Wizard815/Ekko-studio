@@ -1,6 +1,7 @@
 import { uiSkillsPointer } from '../../studio/public/ui-skills'
 import { providerAccountHome, providerAccountId } from '../../studio/public/provider-account'
 import { canonicalProviderId, logicalModelSelection } from '../../studio/public/model-routing'
+import { claudeQueueHooks } from './claude-code/queue-boundary'
 import { migrateSessionRuntime } from './session-runtime-migration'
 import { saveModelTarget } from '../../studio/public/model-target-store'
 import { resolveProviderUpstream } from '../../studio/public/provider-upstream'
@@ -53,6 +54,7 @@ import { bashHelpGuidance } from '../../studio/public/bash-help'
 import { codingAgentRunManager } from './runtime/run-manager'
 import { mergePiSettings, userSettingsProvidesPiMcpAdapter } from './pi/settings'
 import { ANTIGRAVITY_DEFAULT_SETTINGS, ANTIGRAVITY_INSTALL_URL, prepareAntigravityRuntime, validateAntigravitySettings } from './antigravity/config'
+import { readAntigravityUsage, type AntigravityUsage } from './antigravity/usage'
 import { CURSOR_DEFAULT_SETTINGS, cursorSettingsPath, validateCursorSettings } from './cursor/settings'
 import { normalizePiThinkingLevel, PI_EXTENDED_THINKING_LEVEL_MAP, piModelSupportsThinking } from './pi/thinking'
 import { GROK_API_KEY_ENV, GROK_PROVIDER_ID } from './grok/definition'
@@ -121,6 +123,7 @@ const HERMES_MCP_SERVERS: ReadonlyArray<{ name: string; toolset: string }> = [
   { name: 'ekko-studio-api', toolset: 'api' },
   { name: 'ekko-studio-plugins', toolset: 'plugins' },
   { name: 'ekko-studio-browser', toolset: 'browser' },
+  { name: 'ekko-studio-devices', toolset: 'devices' },
   { name: 'ekko-studio-use', toolset: 'use' },
   { name: 'ekko-studio-interaction', toolset: 'plan' },
 ]
@@ -131,7 +134,6 @@ const LEGACY_HERMES_MCP_SERVER_NAMES = new Set([
   'hermes-studio-api',
   'hermes-studio-browser',
   'hermes-studio-devices',
-  'ekko-studio-devices',
   'hermes-studio-use',
   'hermes-studio', 'hermes-studio-mcp', 'ekko-studio-mcp', 'hermes-web-ui-mcp',
 ])
@@ -1160,6 +1162,12 @@ function managedHermesMcpServerConfig(
     delete server.type
     delete server.transport
   }
+  if (toolset === 'devices') {
+    // Ten-minute command timeout plus sign-in and transport headroom.
+    if (agentId === 'codex' || agentId === 'grok') server.tool_timeout_sec = Math.max(660, Number(server.tool_timeout_sec) || 0)
+    if (agentId === 'dsh') server.toolCallTimeoutMs = Math.max(660_000, Number(server.toolCallTimeoutMs) || 0)
+    if (['claude-code', 'opencode', 'cursor', 'antigravity'].includes(agentId)) server.timeout = Math.max(660_000, Number(server.timeout) || 0)
+  }
   if (toolset === 'plan') {
     const env = server.env as Record<string, string> | undefined
     if (env?.[HERMES_MCP_MANAGED_ENV_KEY] === '1') {
@@ -1461,7 +1469,7 @@ function codexMcpConfigToml(
     if (Array.isArray(server.args) && server.args.length) lines.push(`args = ${tomlStringArray(server.args.map(String))}`)
     if (disabledManaged.has(item.name)) lines.push('enabled = false')
     lines.push(`startup_timeout_sec = ${typeof server.startup_timeout_sec === 'number' ? server.startup_timeout_sec : 120}`)
-    if (item.toolset === 'use' || item.toolset === 'plan') lines.push(`tool_timeout_sec = ${Math.max(360, Number(server.tool_timeout_sec) || 0)}`)
+    if (item.toolset === 'devices' || item.toolset === 'use' || item.toolset === 'plan') lines.push(`tool_timeout_sec = ${Math.max(360, Number(server.tool_timeout_sec) || 0)}`)
     if (server.env && typeof server.env === 'object' && !Array.isArray(server.env)) {
       lines.push(`env = ${tomlInlineStringTable(server.env as Record<string, string>)}`)
     }
@@ -1529,11 +1537,19 @@ function piSettingsConfig(existing: Record<string, unknown> = {}, runtimeExtensi
 
 export function piStudioRuntimeExtension(_ask = false): string {
   return [
-    'import { readFileSync } from "node:fs";',
+    'import { readFileSync, unlinkSync } from "node:fs";',
     '',
     'export default function hermesStudioRuntime(pi: any) {',
     // Asking is the HERMES_PI_ASK gate below (one gate, Studio's approval card), whatever `ask` says.
-    '  pi.on("before_agent_start", async (event: any) => {',
+    '  const boundary = process.env.HERMES_PI_QUEUE_BOUNDARY;',
+    '  if (boundary) pi.on("turn_end", (event: any, ctx: any) => {',
+    '    if (!event.toolResults?.length || typeof ctx.abort !== "function") return;',
+    '    try { unlinkSync(boundary); } catch { return; }',
+    '    ctx.abort();',
+    '    ctx.ui.notify("studio:queue:reached");',
+    '  });',
+    '  pi.on("before_agent_start", async (event: any, ctx: any) => {',
+    '    if (boundary && typeof ctx?.abort === "function") ctx.ui?.notify?.("studio:queue:ready");',
     '    const path = String(process.env.HERMES_PI_DYNAMIC_PROMPT_FILE || "").trim();',
     '    if (!path) return;',
     '    let instructions = "";',
@@ -2630,6 +2646,30 @@ export async function codingAgentAccountEnvironment() {
 
 export async function resolveCodingAgentAccountOptions(id: CodingAgentId, env: NodeJS.ProcessEnv) {
   const definition = getCodingAgentDefinition(id)
+  if (definition && id === 'antigravity') {
+    // Resolve once, only when session selection or native renewal needs the CLI.
+    const resolveCli = async () => {
+      const resolved = await resolveNativeCommand(definition, env)
+      if (!resolved) return
+      const version = extractVersion(await readCliVersion(resolved.command, env))
+      if (!/^\d+\.\d+\.\d+/.test(version)) return
+      return { command: resolved.command, version }
+    }
+    let pending: ReturnType<typeof resolveCli> | undefined
+    const cli = () => pending ??= resolveCli()
+    return {
+      env,
+      antigravityUnifiedDefault: async () => {
+        const resolved = await cli()
+        return resolved && versionGte(resolved.version, '1.5.30', true)
+      },
+      antigravityUsage: async (): Promise<AntigravityUsage> => {
+        const resolved = await cli()
+        if (!resolved || !versionGte(resolved.version, '1.5.22', true)) return { state: 'unavailable' }
+        return readAntigravityUsage(resolved.command, env, versionGte(resolved.version, '1.5.28', true))
+      },
+    }
+  }
   if (!definition || !['claude-code', 'copilot', 'cursor', 'grok', 'kimi', 'qoder', 'codebuddy'].includes(id)) return { env }
   const resolved = await resolveNativeCommand(definition, env).catch(() => null)
   const unifiedCursor = id === 'cursor' && resolved && isGrokBuildCli(await readCliVersion(resolved.command, env).catch(() => ''))
@@ -3171,6 +3211,8 @@ export async function prepareCodingAgentLaunch(id: string, input: CodingAgentLau
 
   const mcpCapabilities = studioMcpCapabilities(getCodingAgentManagedMcpServerConfigs(tool.id, input.profile || 'default'))
   const mode = resolvedCodingAgentLaunchMode(tool.id, input.mode)
+  const enableQueueHook = tool.id === 'antigravity' && !!input.isolateSettings && !!input.sessionId?.trim()
+    && input.sessionSource !== 'group_chat' && input.sessionSource !== 'workflow'
   if (mode === 'global') {
     let model = String(input.model || '').trim()
     let reasoningEffort = String(input.reasoningEffort || '').trim()
@@ -3310,7 +3352,7 @@ export async function prepareCodingAgentLaunch(id: string, input: CodingAgentLau
         { key: 'mcp', path: 'mcp.json', absolutePath: mcpPath },
       ]
       env = input.permissionMode === 'ask' ? {} : { IS_SANDBOX: '1' }
-      args = ['--append-system-prompt-file', promptFile, '--mcp-config', mcpPath, ...(input.permissionMode === 'ask' ? ['--permission-mode', 'default'] : CLAUDE_CODE_SKIP_PERMISSIONS_ARGS)]
+      args = ['--settings', JSON.stringify({ hooks: claudeQueueHooks() }), '--append-system-prompt-file', promptFile, '--mcp-config', mcpPath, ...(input.permissionMode === 'ask' ? ['--permission-mode', 'default'] : CLAUDE_CODE_SKIP_PERMISSIONS_ARGS)]
       if (reasoningEffort) args.push('--effort', reasoningEffort)
     } else if (tool.id === 'codex') {
       promptFile = await prepareGlobalCodexShadowHome(rootDir, systemPrompt, scope.profile, input.studioMcpTokenFile)
@@ -3324,15 +3366,16 @@ export async function prepareCodingAgentLaunch(id: string, input: CodingAgentLau
       const sourceHome = process.env.GROK_HOME?.trim() || join(getGlobalConfigHome(), '.grok')
       const prepared = await prepareGlobalGrokRuntime({
         sourceHome,
-        sharedAuth: unifiedCursor,
         rootDir,
         systemPrompt,
         managedMcpToml: codexMcpConfigToml(scope.profile, unifiedCursor ? 'cursor' : 'grok', input.studioMcpTokenFile),
       })
       promptFile = prepared.promptFile
       files = prepared.files
-      env = { GROK_HOME: rootDir }
-      if (unifiedCursor) env.GROK_AUTH_PATH = process.env.GROK_AUTH_PATH || join(sourceHome, 'auth.json')
+      env = {
+        GROK_HOME: rootDir,
+        GROK_AUTH_PATH: process.env.GROK_AUTH_PATH?.trim() || join(sourceHome, 'auth.json'),
+      }
       args = [...(input.permissionMode === 'ask' ? [] : ['--always-approve']), '--no-auto-update']
       if (reasoningEffort) args.push('--reasoning-effort', reasoningEffort)
     } else if (tool.id === 'dsh') {
@@ -3346,7 +3389,7 @@ export async function prepareCodingAgentLaunch(id: string, input: CodingAgentLau
       args = prepared.args
       env = prepared.env
     } else if (tool.id === 'antigravity') {
-      const prepared = await prepareAntigravityRuntime({ home: getGlobalConfigHome(), permissionMode: input.permissionMode, rootDir, systemPrompt, managedMcp: getCodingAgentManagedMcpServerConfigs('antigravity', scope.profile, input.studioMcpTokenFile) })
+      const prepared = await prepareAntigravityRuntime({ home: getGlobalConfigHome(), permissionMode: input.permissionMode, rootDir, systemPrompt, enableQueueHook, managedMcp: getCodingAgentManagedMcpServerConfigs('antigravity', scope.profile, input.studioMcpTokenFile) })
       files = prepared.files
       promptFile = prepared.promptFile
       env = prepared.env
@@ -3518,7 +3561,7 @@ export async function prepareCodingAgentLaunch(id: string, input: CodingAgentLau
     if (!['chat_completions', 'codex_responses', 'anthropic_messages'].includes(apiMode)) throw Object.assign(new Error('Antigravity scoped API mode is unsupported'), { status: 400 })
     const target = await registerSavedCodexTarget({ profile: scope.profile, provider, model, baseUrl, apiKey, apiMode, reasoningEffort,
       agentId: tool.id, agentSessionId: isolatedInput.agentSessionId, chatSessionId: isolatedInput.sessionId })
-    const prepared = await prepareAntigravityRuntime({ home: getGlobalConfigHome(), permissionMode: input.permissionMode, rootDir, systemPrompt: scopedSystemPrompt,
+    const prepared = await prepareAntigravityRuntime({ home: getGlobalConfigHome(), permissionMode: input.permissionMode, rootDir, systemPrompt: scopedSystemPrompt, enableQueueHook,
       managedMcp: getCodingAgentManagedMcpServerConfigs('antigravity', scope.profile, input.studioMcpTokenFile),
       externalModel: { baseUrl: target.baseUrl.replace(/\/v1$/, '/gemini'), token: target.token } })
     files.push(...prepared.files)
@@ -3549,6 +3592,7 @@ export async function prepareCodingAgentLaunch(id: string, input: CodingAgentLau
       : {}
     const settings = {
       ...inheritedSettings,
+      hooks: claudeQueueHooks(inheritedSettings.hooks),
       model,
       env: {
         ...inheritedEnv,
@@ -4062,7 +4106,13 @@ async function startCodingAgentRunInternal(
       }, { env: launch.env, agent: launch.agentId, webConfigFile: roomWeb?.configFile })
     : ''
   if (cleanRoom) roomWeb?.apply()
+  // Require a verified v2 app-server with clientUserMessageId echo. Unknown
+  // or older CLIs retain exec (or the existing approval transport).
+  if (id === 'codex' && launch.mode === 'global') await resolveCodexToolSearchConfig().catch(() => undefined)
   const started = codingAgentRunManager.start({
+    antigravitySteering: id === 'antigravity' && launch.files.some(file => file.key === 'agy-steering'),
+    codexSteering: id === 'codex' && sessionSource !== 'group_chat' && sessionSource !== 'workflow'
+      && !!cachedCodexVersion?.version && versionGte(cachedCodexVersion.version, '0.177.4'),
     ownerUserId: providerAccountId(launch.profile),
     agentSessionId,
     agentId: launch.agentId,

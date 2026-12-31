@@ -234,6 +234,7 @@ onUnmounted(() => {
 <style scoped lang="scss">
 @use '@/styles/variables' as *;
 @use '@/styles/person-avatar' as *;
+@use '@/styles/session-glow' as *;
 
 .session-item {
   position: relative;

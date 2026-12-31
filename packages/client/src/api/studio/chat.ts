@@ -137,8 +137,11 @@ export interface RunEvent {
   cost_usd?: number
   /** Queue item that was just removed because it is starting now. */
   dequeued_queue_id?: string
+  steered?: boolean
   /** Queued user messages from run.queued/resume payloads. */
   queued_messages?: Array<{
+    safe_insert_run_id?: string
+    steering_pending?: boolean
     id?: string | number
     role?: string
     content?: string
@@ -1023,10 +1026,13 @@ function removeSocketListener(socket: Socket, event: string, handler: (...args: 
   candidate.removeListener?.(event, handler)
 }
 
-/**
- * Start a chat run via Socket.IO and stream events back.
- * Returns an AbortController-compatible handle for cancellation.
- */
+function sessionSocket(sessionId: string, profile?: string | null, transport: ChatRunTransport = 'chat-run') {
+  // Person ownership and profile are resolved by session ID on the server.
+  // Replacing the socket for a different Bot profile would leave all other rooms.
+  const reuse = /^person-(main|task)-/.test(sessionId) && getChatRunSocket(transport)?.active
+  return connectChatRun(reuse ? undefined : profile, transport)
+}
+
 /**
  * Resume a session via Socket.IO. Returns messages, working status, and events.
  */
@@ -1036,7 +1042,7 @@ export function resumeSession(
   profile?: string | null,
   transport: ChatRunTransport = 'chat-run',
 ): Socket {
-  const socket = connectChatRun(profile, transport)
+  const socket = sessionSocket(sessionId, profile, transport)
 
   const handleResumed = (data: ResumeSessionPayload) => {
     if (data?.session_id !== sessionId) return
@@ -1049,6 +1055,10 @@ export function resumeSession(
   return socket
 }
 
+/**
+ * Start a chat run via Socket.IO and stream events back.
+ * Returns an AbortController-compatible handle for cancellation.
+ */
 export function startRunViaSocket(
   body: StartRunRequest,
   onEvent: (event: RunEvent) => void,
@@ -1066,7 +1076,7 @@ export function startRunViaSocket(
   }
 
   let closed = false
-  const socket = connectChatRun(body.profile, options?.transport)
+  const socket = sessionSocket(sid, body.profile, options?.transport)
   if (sessionEventHandlers.has(sid)) {
     socket.emit('run', body)
     return {
@@ -1092,8 +1102,8 @@ export function startRunViaSocket(
     clearReconnectResumeHandler()
     if (options?.onReconnectResume) {
       reconnectResumeHandler = (data: ResumeSessionPayload) => {
-        clearReconnectResumeHandler()
         if (closed || data.session_id !== sid) return
+        clearReconnectResumeHandler()
         options.onReconnectResume?.(data)
       }
       socket.on('resumed', reconnectResumeHandler)

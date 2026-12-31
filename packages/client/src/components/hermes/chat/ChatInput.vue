@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { DEFAULT_REASONING_EFFORTS, agentReasoningEffortOptions, agentReasoningEffortValue, modelReasoningEfforts } from '@/utils/model-reasoning-effort'
+import { agentReasoningEffortOptions, agentReasoningEffortValue, modelReasoningEfforts } from '@/utils/model-reasoning-effort'
 import { isInsideCodeBlock, openTypedCodeBlock } from '@/utils/code-fence'
 import type { NativeEffortChoice } from '@/utils/native-model-families'
 import { isBuiltinEkkoSession, isExternalCodingAgentSession, isHermesSession } from '@/utils/hermes/session-agent'
@@ -16,12 +16,13 @@ import type { AgentPermissionMode } from '@/api/studio/agents'
 import { setModelContext } from '@/api/hermes/model-context'
 import { fetchSkills, type SkillCategory, type SkillInfo } from '@/api/hermes/skills'
 import { deleteSkillBundleApi, fetchSkillBundles, type SkillBundleInfo } from '@/api/hermes/skill-bundles'
-import { NSpin, NButton, NTooltip, NModal, NInputNumber, NPopover, NSlider, NDropdown, useDialog, useMessage, type DropdownOption } from 'naive-ui'
+import { NSpin, NButton, NTooltip, NModal, NInputNumber, NPopover, NDropdown, useDialog, useMessage, type DropdownOption } from 'naive-ui'
 import { computed, ref, nextTick, onMounted, onUnmounted, watch, h } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useToolTraceVisibility } from '@/composables/useToolTraceVisibility'
 import { extractClipboardFiles } from '@/utils/clipboard-files'
+import { readDroppedFiles } from '@/utils/dropped-files'
 import VoiceDialogueControls from './VoiceDialogueControls.vue'
 import BundleCreateModal from './BundleCreateModal.vue'
 import { BRIDGE_SESSION_COMMAND_DEFINITIONS, HERDR_SESSION_COMMAND_DEFINITION, STUDIO_SESSION_COMMAND_DEFINITION, isHerdrSessionCommand, isStudioSessionCommand } from '@/utils/hermes/bridge-session-commands'
@@ -34,6 +35,7 @@ import { normalizeComposerVoiceTranscript, useComposerVoiceInput } from '@/compo
 import { extractRepresentativeVideoFrames, isVideoFile } from '@/utils/video-frame-extraction'
 import ImagePreviewOverlay from './ImagePreviewOverlay.vue'
 import { readDraft, writeDraft, reloadComposerDrafts, migratePendingDraft } from '@/composables/useComposerDraft'
+import ReasoningEffortSlider from './ReasoningEffortSlider.vue'
 import ScreenshotButton from './ScreenshotButton.vue'
 import RepoPackButton from './RepoPackButton.vue'
 import ChatConnectorsModal from './ChatConnectorsModal.vue'
@@ -52,6 +54,9 @@ const dialog = useDialog()
 const { toolTraceVisible, toggleToolTraceVisible } = useToolTraceVisibility()
 
 const props = withDefaults(defineProps<{
+  recipientLabel?: string
+  addMenuOptions?: DropdownOption[]
+  sessionDrafts?: boolean
   modelLabel?: string
   modelDisabled?: boolean
   modelExpanded?: boolean
@@ -94,11 +99,14 @@ const props = withDefaults(defineProps<{
 })
 
 const composerSession = computed(() => props.draft ? null : chatStore.activeSession)
-const submitting = ref(false)
+const submissionKey = computed(() => props.sessionDrafts ? getActiveDraftSessionId() : '')
+const submissions = ref(new Set<string>())
+const submitting = computed(() => submissions.value.has(submissionKey.value))
 const showPermissionPopover = ref(false)
 
 const emit = defineEmits<{
   modelClick: [event: MouseEvent]
+  addAction: [key: string | number, pickFiles: () => void]
   voiceClick: []
   'update:reasoningEffort': [value: string]
   'update:permissionMode': [value: AgentPermissionMode]
@@ -117,26 +125,23 @@ function selectPermissionMode(mode: AgentPermissionMode) {
 
 const reasoningSession = computed(() => props.draft ? props.draftConfig : composerSession.value)
 const defaultReasoningEffortLabel = computed(() => t(props.reasoningEffortDisabled && isHermesSession(reasoningSession.value)
-  ? 'chat.reasoningEffort.options.default' : 'chat.reasoningEffort.options.none'))
+  ? 'chat.reasoningEffort.configDefaultLabel' : 'chat.reasoningEffort.emptyLabel'))
 const isMoaSession = computed(() => reasoningSession.value?.provider === 'moa')
 const isGlobalCodingAgentSession = computed(() => reasoningSession.value?.codingAgentMode === 'global')
 const isReadOnlyCodingAgentEffort = computed(() =>
   !props.draft && isGlobalCodingAgentSession.value && isExternalCodingAgentSession(composerSession.value)
   && !agentSupportsSessionModelSwitching(composerSession.value?.codingAgentId || composerSession.value?.agent || ''),
 )
-function effortLabel(value: string) {
-  return DEFAULT_REASONING_EFFORTS.includes(value) || ['ultra', 'disabled', 'enabled'].includes(value) ? t(`chat.reasoningEffort.options.${value}`) : value
-}
 const showReasoningEffort = ref(false)
 const reasoningEffortOptions = computed(() => agentReasoningEffortOptions(isGlobalCodingAgentSession.value && props.nativeEffortChoices
   ? props.nativeEffortChoices.map(choice => ({ value: choice.effort,
-    label: choice.effort ? effortLabel(choice.effort) : defaultReasoningEffortLabel.value })) : [
+    label: choice.effort || defaultReasoningEffortLabel.value })) : [
   { label: defaultReasoningEffortLabel.value, value: '' },
   ...(isGlobalCodingAgentSession.value ? props.nativeReasoningEfforts || [] : props.scopedReasoningEfforts ?? modelReasoningEfforts(
     appStore.profileModelGroups?.find(entry => entry.profile === (reasoningSession.value?.profile || profilesStore.activeProfileName))?.groups || appStore.modelGroups || [],
     reasoningSession.value?.provider || appStore.selectedProvider || '',
     reasoningSession.value?.model || appStore.selectedModel || '',
-  )).map(value => ({ label: effortLabel(value), value })),
+  )).map(value => ({ label: value, value })),
 ]))
 const requestedReasoningEffort = computed<string>(() =>
   ((props.draft || props.managedReasoningEffort) ? props.reasoningEffort : composerSession.value?.reasoningEffort
@@ -149,32 +154,10 @@ const reasoningEffortSliderValue = computed(() => {
   const index = reasoningEffortOptions.value.findIndex(option => option.value === currentReasoningEffort.value)
   return index >= 0 ? index : 0
 })
-const reasoningEffortAccentColors: Record<string, string> = {
-  '': '#94a3b8',
-  none: '#2ac8e9',
-  disabled: '#2ac8e9',
-  enabled: '#b9d93a',
-  minimal: '#2bd9b4',
-  low: '#4ed786',
-  medium: '#b9d93a',
-  high: '#f9c33c',
-  xhigh: '#f77734',
-  max: '#ef4444',
-  ultra: '#ef4444',
-}
-const reasoningEffortAccentStyle = computed(() => ({
-  '--reasoning-effort-accent-color': reasoningEffortAccentColors[currentReasoningEffort.value]
-    || reasoningEffortAccentColors[''],
-}))
 const supportsNativeReasoning = computed(() => (props.nativeReasoningEfforts?.length || 0) > 0)
 const canEditReasoningEffort = computed(() => !props.reasoningEffortDisabled && !isReadOnlyCodingAgentEffort.value && (!isGlobalCodingAgentSession.value || (supportsNativeReasoning.value && reasoningEffortOptions.value.length > 1
   && (!currentReasoningEffort.value || reasoningEffortOptions.value.some(option => option.value === currentReasoningEffort.value)))))
-const reasoningEffortLabel = computed<string>(() => {
-  const v = currentReasoningEffort.value
-  if (!v) return defaultReasoningEffortLabel.value
-  const opt = reasoningEffortOptions.value.find(o => o.value === v)
-  return opt?.label || effortLabel(v)
-})
+const reasoningEffortLabel = computed(() => currentReasoningEffort.value || defaultReasoningEffortLabel.value)
 function onReasoningEffortChange(value: string | null | undefined) {
   if (!canEditReasoningEffort.value) return
   if (props.draft || props.managedReasoningEffort) {
@@ -207,12 +190,8 @@ watch([reasoningEffortOptions, requestedReasoningEffort, canEditReasoningEffort]
     onReasoningEffortChange(fallback)
   }
 }, { immediate: true })
-function reasoningEffortSliderLabel(value: number) {
-  return reasoningEffortOptions.value[Math.round(value)]?.label || reasoningEffortLabel.value
-}
-function onReasoningEffortSliderChange(value: number | [number, number]) {
-  const numericValue = Array.isArray(value) ? value[0] : value
-  const option = reasoningEffortOptions.value[Math.round(numericValue)]
+function onReasoningEffortSliderChange(index: number) {
+  const option = reasoningEffortOptions.value[index]
   if (option) onReasoningEffortChange(option.value)
 }
 
@@ -243,6 +222,7 @@ const textareaRef = ref<HTMLTextAreaElement>()
 const commandDropdownRef = ref<HTMLDivElement>()
 const fileInputRef = ref<HTMLInputElement>()
 const attachments = ref<Attachment[]>([])
+const attachmentDrafts = new Map<string, Attachment[]>()
 const previewAttachment = ref<Attachment | null>(null)
 const pendingVideoFrameJobs = new Set<Promise<void>>()
 const isPreparingAttachments = ref(false)
@@ -730,6 +710,11 @@ function getActiveDraftSessionId() {
   return chatStore.activeSessionId || composerSession.value?.id || ''
 }
 
+/** Clear or set one session's draft, also after the shared composer moved to another chat. */
+function saveDraft(value: string, sessionId = getActiveDraftSessionId()) {
+  if (sessionId) writeDraft(sessionId, value)
+}
+
 function restoreCancelledAttachmentDraft() {
   const sessionId = getActiveDraftSessionId()
   const draft = chatStore.cancelledAttachmentDrafts.get(sessionId)
@@ -781,11 +766,19 @@ function handleInputSettingsSelect(key: string | number) {
 
 }
 
-watch(() => chatStore.activeSession?.id, (newId) => {
+watch(() => composerSession.value?.id, (id, previous) => {
+  if (props.sessionDrafts) {
+    if (previous && attachments.value.length) attachmentDrafts.set(previous, attachments.value)
+    attachments.value = id ? attachmentDrafts.get(id) ?? [] : []
+    if (id) attachmentDrafts.delete(id)
+    previewAttachment.value = null
+    slashActive.value = false
+    showReasoningEffort.value = false
+  }
   if (props.persistDraft) {
     // The computed setter already routed typed text to the previous session's
     // slot. Just adopt any pre-session text and re-read the new session draft.
-    migratePendingDraft(newId)
+    migratePendingDraft(id)
   } else {
     inputText.value = props.initialText
   }
@@ -1112,13 +1105,15 @@ function addFile(file: File) {
   })
   if (!isVideoFile(file)) return
 
+  const key = submissionKey.value
   let job: Promise<void>
   job = extractRepresentativeVideoFrames(file)
     .then((frames) => {
-      if (!attachments.value.some(attachment => attachment.id === id)) return
+      const target = key === submissionKey.value ? attachments.value : attachmentDrafts.get(key)
+      if (!target?.some(attachment => attachment.id === id)) return
       for (const frame of frames) {
-        attachments.value.push({
-          id: `${id}-frame-${attachments.value.length}`,
+        target.push({
+          id: `${id}-frame-${target.length}`,
           name: frame.name,
           type: frame.type,
           size: frame.size,
@@ -1143,6 +1138,10 @@ function addFiles(files: File[]) {
   for (const file of files) addFile(file)
   if (files.length > 0) textareaRef.value?.focus()
 }
+
+const addMenuOpen = ref(false)
+watch(submissionKey, () => { addMenuOpen.value = false })
+const addLabel = computed(() => t(props.addMenuOptions ? 'common.add' : 'chat.attachFiles'))
 
 function handleAttachClick() {
   fileInputRef.value?.click()
@@ -1190,7 +1189,8 @@ function handleDrop(e: DragEvent) {
   e.preventDefault()
   dragCounter.value = 0
   isDragging.value = false
-  const files = Array.from(e.dataTransfer?.files || [])
+  const { files, folders } = readDroppedFiles(e.dataTransfer)
+  if (folders.length) message.warning(t('chat.foldersNotAttachable', { names: folders.join(', ') }))
   if (!files.length) return
   addFiles(files)
 }
@@ -1200,12 +1200,19 @@ function handleDrop(e: DragEvent) {
  * Refused on a phone, where taking focus raises the on-screen keyboard over the
  * conversation the user just opened.
  */
-function focusComposer() {
+function focusComposer(options?: FocusOptions) {
   if (isMobileViewport.value) return
-  nextTick(() => textareaRef.value?.focus())
+  nextTick(() => textareaRef.value?.focus(options))
 }
 
-defineExpose({ addFiles, focusComposer })
+function appendReview(sessionId: string, text: string): boolean {
+  if (!sessionId || getActiveDraftSessionId() !== sessionId || composerSession.value?.id !== sessionId || !text) return false
+  inputText.value = [inputText.value, text].filter(Boolean).join('\n\n')
+  focusComposer()
+  return true
+}
+
+defineExpose({ addFiles, focusComposer, appendReview })
 
 // --- Send ---
 
@@ -1217,6 +1224,7 @@ function handleStop() {
 
 async function handleSend() {
   if (props.sendDisabled || submitting.value) return
+  const key = submissionKey.value
   if (isPreparingAttachments.value) {
     if (sendAwaitingAttachments) return
     sendAwaitingAttachments = true
@@ -1227,6 +1235,7 @@ async function handleSend() {
     } finally {
       sendAwaitingAttachments = false
     }
+    if (key !== submissionKey.value) return
   }
   const text = inputText.value.trim()
   if (!text && attachments.value.length === 0) return
@@ -1268,17 +1277,23 @@ async function handleSend() {
 
   const files = attachments.value.length > 0 ? [...attachments.value] : undefined
   if (props.submit) {
-    submitting.value = true
+    submissions.value.add(key)
     try {
       if (!await props.submit(text, files)) return
     } finally {
-      submitting.value = false
+      submissions.value.delete(key)
     }
   } else {
     chatStore.sendMessage(text, files)
   }
+  if (key !== submissionKey.value) {
+    // The shared Bot composer may already be editing another conversation.
+    saveDraft('', key)
+    attachmentDrafts.delete(key)
+    return
+  }
   inputText.value = ''
-  saveDraftForActiveSession('')
+  saveDraft('')
   previewAttachment.value = null
   attachments.value = []
   slashActive.value = false
@@ -1296,35 +1311,37 @@ async function handleSend() {
 async function openComposerChatInHerdr() {
   const sessionId = composerSession.value?.id
   if (!sessionId) return
+  const key = submissionKey.value
   inputText.value = ''
   saveDraftForActiveSession('')
   slashActive.value = false
   if (textareaRef.value) textareaRef.value.style.height = 'auto'
-  submitting.value = true
+  submissions.value.add(key)
   try {
     await openChatInHerdr(sessionId)
   } catch (error: any) {
     message.error(t('herdr.elevateFailed', { error: error?.message || String(error) }))
   } finally {
-    submitting.value = false
+    submissions.value.delete(key)
   }
 }
 
 async function returnComposerChatToStudio() {
   const sessionId = composerSession.value?.id
   if (!sessionId) return
+  const key = submissionKey.value
   inputText.value = ''
   saveDraftForActiveSession('')
   slashActive.value = false
   if (textareaRef.value) textareaRef.value.style.height = 'auto'
-  submitting.value = true
+  submissions.value.add(key)
   try {
     await returnChatToStudio(sessionId)
     message.success(t('herdr.returned'))
   } catch (error: any) {
     message.error(t('herdr.returnFailed', { error: error?.message || String(error) }))
   } finally {
-    submitting.value = false
+    submissions.value.delete(key)
   }
 }
 
@@ -1421,6 +1438,9 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  for (const [key, files] of attachmentDrafts) {
+    if (!submissions.value.has(key)) for (const file of files) URL.revokeObjectURL(file.url)
+  }
   document.removeEventListener('mousedown', onDocumentMousedown)
   window.removeEventListener('resize', syncViewport)
 })
@@ -1487,8 +1507,9 @@ function openAttachmentPreview(attachment: Attachment) {
         <span class="resize-handle-grip" aria-hidden="true" />
       </div>
 
-      <div v-if="showContextUsage" class="context-usage-row">
-        <span class="context-info" :class="{ 'context-warning': showContextLimit && usagePercent > 80 }">
+      <div v-if="showContextUsage || recipientLabel" class="context-usage-row" :class="{ 'with-recipient': recipientLabel }">
+        <span v-if="recipientLabel" role="status" class="composer-recipient" :title="recipientLabel">{{ recipientLabel }}</span>
+        <span v-if="showContextUsage" class="context-info" :class="{ 'context-warning': showContextLimit && usagePercent > 80 }">
           <template v-if="showSessionUsage">{{ t('chat.sessionUsage') }} </template>
           {{ formatTokens(totalTokens) }}
           <template v-if="showContextLimit">
@@ -1504,7 +1525,7 @@ function openAttachmentPreview(attachment: Attachment) {
             · {{ t('chat.contextRemaining') }} {{ formatTokens(remainingTokens) }}
           </template>
         </span>
-        <div v-if="showContextLimit && totalTokens != null" class="context-bar">
+        <div v-if="showContextUsage && showContextLimit && totalTokens != null" class="context-bar">
           <div
             class="context-bar-fill"
             :class="{
@@ -1587,6 +1608,7 @@ function openAttachmentPreview(attachment: Attachment) {
         v-model="inputText"
         :readonly="submitting"
         class="input-textarea"
+        :aria-label="recipientLabel"
         dir="auto"
         :style="textareaStyle"
         :placeholder="inputPlaceholder"
@@ -1600,32 +1622,53 @@ function openAttachmentPreview(attachment: Attachment) {
       <div class="input-toolbar">
         <!-- Bottom bar: attach + input settings + actions -->
         <div class="input-top-bar">
-          <NButton
-            quaternary
-            size="tiny"
-            circle
-            class="toolbar-icon-button"
-            :aria-label="t('chatTools.plusMenu')"
-            aria-haspopup="menu"
-            :aria-expanded="showPlusMenu"
-            data-testid="composer-plus-menu"
-            @click.stop="togglePlusMenu"
-          >
-            <template #icon>
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
-            </template>
-          </NButton>
-          <NDropdown
-            trigger="manual"
-            placement="top-start"
-            :show="showPlusMenu"
-            :x="plusMenuX"
-            :y="plusMenuY"
-            :options="plusMenuOptions"
-            @select="handlePlusMenuSelect"
-            @clickoutside="showPlusMenu = false"
-          />
-          <RepoPackButton v-if="isStoredSuperAdmin()" ref="repoPackRef" no-button @attach="file => addFiles([file])" />
+          <template v-if="!addMenuOptions">
+            <NButton
+              quaternary
+              size="tiny"
+              circle
+              class="toolbar-icon-button"
+              :aria-label="t('chatTools.plusMenu')"
+              aria-haspopup="menu"
+              :aria-expanded="showPlusMenu"
+              data-testid="composer-plus-menu"
+              @click.stop="togglePlusMenu"
+            >
+              <template #icon>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
+              </template>
+            </NButton>
+            <NDropdown
+              trigger="manual"
+              placement="top-start"
+              :show="showPlusMenu"
+              :x="plusMenuX"
+              :y="plusMenuY"
+              :options="plusMenuOptions"
+              @select="handlePlusMenuSelect"
+              @clickoutside="showPlusMenu = false"
+            />
+            <RepoPackButton v-if="isStoredSuperAdmin()" ref="repoPackRef" no-button @attach="file => addFiles([file])" />
+          </template>
+          <template v-else>
+            <NDropdown v-model:show="addMenuOpen" trigger="click" placement="top-start"
+              :disabled="!addMenuOptions" :options="addMenuOptions" :menu-props="() => ({ role: 'menu' })"
+              :node-props="option => ({ role: 'menuitem', 'aria-disabled': option.disabled ? 'true' as const : undefined })"
+              @select="key => emit('addAction', key, handleAttachClick)">
+              <NTooltip trigger="hover" :disabled="isMobileViewport || addMenuOpen">
+                <template #trigger>
+                  <NButton quaternary size="tiny" circle class="toolbar-icon-button" :aria-label="addLabel"
+                    :aria-haspopup="addMenuOptions ? 'menu' : undefined" :aria-expanded="addMenuOptions ? addMenuOpen : undefined"
+                    @click="!addMenuOptions && handleAttachClick()">
+                    <template #icon>
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
+                    </template>
+                  </NButton>
+                </template>
+                {{ addLabel }}
+              </NTooltip>
+            </NDropdown>
+          </template>
 
           <slot name="after-attach" />
 
@@ -1807,28 +1850,22 @@ function openAttachmentPreview(attachment: Attachment) {
               </NTooltip>
             </template>
 
-            <div class="reasoning-effort-slider-popover" :style="reasoningEffortAccentStyle" @keydown.esc.stop="showReasoningEffort = false">
+            <div class="reasoning-effort-slider-popover" @keydown.esc.stop="showReasoningEffort = false">
               <div class="reasoning-effort-slider-heading">
                 <span>{{ t('chat.reasoningEffort.tooltip') }}</span>
-                <strong>{{ reasoningEffortLabel }}</strong>
+                <span class="reasoning-effort-slider-hint">{{ t('chat.reasoningEffort.dragHint', { count: reasoningEffortOptions.length }) }}</span>
               </div>
-              <NSlider
-                class="reasoning-effort-slider"
-                :class="{ 'reasoning-effort-slider--max': currentReasoningEffort === 'max' }"
-                :value="reasoningEffortSliderValue"
-                :min="0"
-                :max="reasoningEffortOptions.length - 1"
-                :disabled="!canEditReasoningEffort || reasoningEffortOptions.length <= 1"
-                :step="1"
-                :format-tooltip="reasoningEffortSliderLabel"
-                @update:value="onReasoningEffortSliderChange"
+              <ReasoningEffortSlider
+                :index="reasoningEffortSliderValue"
+                :count="reasoningEffortOptions.length"
+                :effort="currentReasoningEffort"
+                :label="reasoningEffortLabel"
+                :disabled="!canEditReasoningEffort"
+                @change="onReasoningEffortSliderChange"
               />
               <div class="reasoning-effort-slider-range" aria-hidden="true">
                 <span>{{ reasoningEffortOptions[0].label }}</span>
                 <span>{{ reasoningEffortOptions[reasoningEffortOptions.length - 1].label }}</span>
-              </div>
-              <div class="reasoning-effort-slider-hint">
-                {{ t('chat.reasoningEffort.dragHint', { count: reasoningEffortOptions.length }) }}
               </div>
             </div>
           </NPopover>
@@ -1851,7 +1888,8 @@ function openAttachmentPreview(attachment: Attachment) {
             class="send-button"
             :class="{ 'send-button--stop': sendButtonIsStop }"
             :disabled="sendButtonIsStop ? (stopDisabled || stopPending) : !canSend || sendDisabled || submitting"
-            :aria-busy="sendButtonIsStop && stopPending"
+            :loading="!!stopControl && submitting"
+            :aria-busy="sendButtonIsStop ? stopPending : !!stopControl && submitting"
             :aria-label="sendButtonIsStop ? t('chat.stop') : t('chat.send')"
             @click="sendButtonIsStop ? handleStop() : handleSend()"
           >
@@ -2212,129 +2250,19 @@ function openAttachmentPreview(attachment: Attachment) {
 }
 
 .reasoning-effort-slider-hint {
-  margin-top: 6px;
-  color: $text-muted;
+  color: $text-secondary;
   font-size: calc(var(--font-size-base, 14px) * 11 / 14);
-  text-align: center;
 }
 
 .reasoning-effort-slider-heading {
   margin-bottom: 10px;
   color: $text-secondary;
   font-size: calc(var(--font-size-base, 14px) * 12 / 14);
-
-  strong {
-    color: var(--reasoning-effort-accent-color);
-    font-weight: 600;
-  }
-}
-
-.reasoning-effort-slider {
-  --n-handle-size: 24px !important;
-  --n-rail-height: 10px !important;
-  --reasoning-effort-gradient-width: min(314px, calc(100vw - 70px));
-  margin: 0 3px;
-
-  :deep(.n-slider-rail) {
-    background: rgba(var(--text-primary-rgb), 0.14);
-  }
-
-  :deep(.n-slider-rail__fill) {
-    background: linear-gradient(
-      90deg,
-      #38bdf8 0%,
-      #22d3ee 20%,
-      #34d399 40%,
-      #facc15 62%,
-      #fb923c 82%,
-      #ef4444 100%
-    );
-    background-position: left center;
-    background-repeat: no-repeat;
-    background-size: var(--reasoning-effort-gradient-width) 100%;
-    box-shadow: 0 0 8px rgba(56, 189, 248, 0.24);
-  }
-
-  :deep(.n-slider-handle) {
-    border: 2px solid rgba(255, 255, 255, 0.92);
-    background: #f8fafc;
-    box-shadow: 0 2px 8px rgba(24, 18, 44, 0.38);
-  }
-}
-
-.reasoning-effort-slider--max {
-  :deep(.n-slider-handle) {
-    position: relative;
-    overflow: hidden;
-    isolation: isolate;
-    border-radius: 50%;
-    border-color: rgba(255, 255, 255, 0.96);
-    background:
-      radial-gradient(circle at 24% 24%, #38bdf8 0 14%, transparent 34%),
-      radial-gradient(circle at 78% 22%, #facc15 0 15%, transparent 36%),
-      radial-gradient(circle at 78% 78%, #ef4444 0 16%, transparent 38%),
-      radial-gradient(circle at 22% 76%, #34d399 0 15%, transparent 36%),
-      conic-gradient(from 30deg, #22d3ee, #34d399, #facc15, #fb923c, #ef4444, #a855f7, #38bdf8, #22d3ee);
-    background-size: 150% 150%, 145% 145%, 155% 155%, 145% 145%, 180% 180%;
-    box-shadow:
-      0 0 0 1px rgba(255, 255, 255, 0.38),
-      0 0 12px rgba(239, 68, 68, 0.46),
-      0 3px 9px rgba(24, 18, 44, 0.44);
-    animation: reasoning-effort-max-liquid 3.6s ease-in-out infinite;
-  }
-
-  :deep(.n-slider-handle::after) {
-    content: '';
-    position: absolute;
-    inset: 2px 5px 11px 5px;
-    border-radius: 999px;
-    background: rgba(255, 255, 255, 0.5);
-    filter: blur(1px);
-    animation: reasoning-effort-max-highlight 2.8s ease-in-out infinite;
-  }
-}
-
-@keyframes reasoning-effort-max-liquid {
-  0%, 100% {
-    background-position: 0% 20%, 100% 0%, 100% 100%, 0% 100%, 50% 50%;
-    background-size: 150% 150%, 145% 145%, 155% 155%, 145% 145%, 180% 180%;
-  }
-
-  33% {
-    background-position: 65% 0%, 55% 70%, 30% 100%, 0% 35%, 100% 35%;
-    background-size: 175% 135%, 135% 175%, 165% 140%, 140% 165%, 210% 170%;
-  }
-
-  66% {
-    background-position: 100% 70%, 20% 100%, 0% 35%, 75% 0%, 0% 70%;
-    background-size: 135% 175%, 170% 140%, 140% 170%, 170% 135%, 170% 210%;
-  }
-}
-
-@keyframes reasoning-effort-max-highlight {
-  0%, 100% {
-    opacity: 0.72;
-    transform: translate(-1px, -1px) rotate(0deg);
-  }
-
-  50% {
-    opacity: 0.42;
-    transform: translate(3px, 2px) rotate(180deg);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .reasoning-effort-slider--max {
-    :deep(.n-slider-handle),
-    :deep(.n-slider-handle::after) {
-      animation: none;
-    }
-  }
 }
 
 .reasoning-effort-slider-range {
-  margin-top: 4px;
-  color: $text-muted;
+  margin-top: 5px;
+  color: $text-secondary;
   font-size: calc(var(--font-size-base, 14px) * 10 / 14);
 }
 
@@ -2356,6 +2284,18 @@ function openAttachmentPreview(attachment: Attachment) {
   border-bottom: var(--border-width, 1px) solid rgba(var(--text-primary-rgb), 0.06);
   color: $text-muted;
   cursor: default;
+}
+
+.context-usage-row.with-recipient { justify-content: flex-start; }
+.composer-recipient {
+  max-width: 55%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: $accent-primary; font-size: 12px; font-weight: 600;
+}
+.composer-recipient + .context-info {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding-inline-start: calc(8px * var(--spacing-scale, 1));
+  border-inline-start: 1px solid $border-color;
 }
 
 .context-info {
@@ -2456,15 +2396,11 @@ function openAttachmentPreview(attachment: Attachment) {
   }
 
   .reasoning-effort-label {
-    max-width: 48px;
+    max-width: 6em;
   }
 
   .reasoning-effort-slider-popover {
-    width: min(240px, calc(100vw - 64px));
-  }
-
-  .reasoning-effort-slider {
-    --reasoning-effort-gradient-width: min(234px, calc(100vw - 70px));
+    width: min(240px, calc(100vw - 132px));
   }
 
   .context-info {
