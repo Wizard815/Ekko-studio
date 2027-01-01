@@ -18,10 +18,11 @@ const props = defineProps<{
   canRemove: boolean
   protectedQueueId?: string
   insertion?: PersonTaskQueueState['insertion']
+  safeInsertRunIds?: PersonTaskQueueState['safeInsertRunIds']
   requestingInsertion: string
   requestingRemoval: string
   queueDisabled: boolean
-  insert: (queueId: string) => Promise<void>
+  insert: (queueId: string, safe?: boolean) => Promise<void>
   remove: (queueId: string) => Promise<void>
   stopControl: { active: boolean; allowSend: boolean; pending: boolean; request: () => Promise<void> }
 }>()
@@ -34,7 +35,12 @@ const failed = ref(false)
 let disposed = false
 const chatInputRef = ref<InstanceType<typeof ChatInput> | null>(null)
 const activeInsertId = computed(() => props.requestingInsertion || props.insertion?.queueId || null)
-const queueItems = computed(() => props.pending.filter(item => item.id !== props.protectedQueueId).map(item => ({ id: item.id, text: item.input.map(block => block.text || block.name || '').join(' '), removeDisabled: activeInsertId.value === item.id })))
+const queueItems = computed(() => props.pending.filter(item => item.id !== props.protectedQueueId).map(item => ({
+  id: item.id,
+  text: item.input.map(block => block.text || block.name || '').join(' '),
+  removeDisabled: activeInsertId.value === item.id,
+  canInsertSafely: Boolean(props.safeInsertRunIds?.[item.id] || (props.insertion?.safe && props.insertion.queueId === item.id)),
+})))
 const insertTitle = () => t(props.insertion?.phase === 'waiting_for_tool_batch' ? 'chat.queueInsertionWaitingTools' : activeInsertId.value ? 'chat.queueInsertionStopping' : 'chat.insertQueuedMessage')
 defineExpose({ addFiles: (files: File[]) => chatInputRef.value?.addFiles(files) })
 async function load() {
@@ -57,13 +63,23 @@ onBeforeUnmount(() => { disposed = true })
   </NAlert>
   <template v-else-if="ready">
     <MessageList />
-    <div v-if="queueItems.length" class="task-chat-queue" role="status" :aria-busy="!!requestingRemoval">
-      <MessageQueueFloatPanel :items="queueItems" :can-insert="canInsert" :can-remove="canRemove" :remove-disabled="queueDisabled" :active-insert-id="activeInsertId" :insert-title="insertTitle" @insert="insert" @remove="remove" />
-    </div>
-    <ChatInput ref="chatInputRef" hide-settings :submit="send" :send-disabled="disabled" :stop-control="stopControl" :model-label="session.model || ''" model-disabled reasoning-effort-disabled />
+    <ChatInput ref="chatInputRef" hide-settings :submit="send" :send-disabled="disabled" :stop-control="stopControl" :model-label="session.model || ''" model-disabled reasoning-effort-disabled>
+      <template #before-context-usage>
+        <div v-if="queueItems.length" class="task-chat-queue" role="status" :aria-busy="!!requestingRemoval">
+          <MessageQueueFloatPanel data-theme-surface="input" :items="queueItems" :can-insert="canInsert" :can-remove="canRemove" :remove-disabled="queueDisabled"
+            :active-insert-id="activeInsertId" :safe-active="insertion?.safe" :insert-title="insertTitle"
+            @insert="insert" @insert-safe="id => insert(id, true)" @remove="remove" />
+        </div>
+      </template>
+    </ChatInput>
   </template>
 </template>
 
 <style scoped lang="scss">
-.task-chat-queue { flex-shrink: 0; max-height: 180px; overflow: auto; display: flex; justify-content: flex-end; padding: 8px 16px; overflow-wrap: anywhere; }
+.task-chat-queue {
+  display: flex;
+  justify-content: flex-end;
+  margin-block-end: calc(8px * var(--spacing-scale, 1));
+  overflow-wrap: anywhere;
+}
 </style>

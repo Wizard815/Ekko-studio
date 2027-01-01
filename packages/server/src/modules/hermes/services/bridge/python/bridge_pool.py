@@ -43,6 +43,7 @@ from bridge_runtime import (
     _resolve_model,
     _resolve_runtime,
     _suppress_bridge_platform_hint,
+    _sync_shell_hooks,
     _title_user_message,
     _chat_tools_off,
     _tool_load_info,
@@ -160,6 +161,30 @@ class SessionDbHolder:
         return self.get(_profile_home(profile) / "state.db")
 
 
+_ACTIVE_MESSAGE_COUNT_SQL = "SELECT COUNT(*) FROM messages WHERE session_id = ? AND active = 1"
+
+
+def _count_active_messages(db: Any, session_id: str) -> int | None:
+    """Count a session's active messages without loading them, or None when ``db`` has no way to.
+
+    ``get_messages()`` decodes every row, which takes seconds on a long session, and the end-of-turn
+    sync only needs a count. A SessionDB that forwards to the storage interface (Hermes 1.x) lists the
+    active row ids; an older SessionDB with its own SQLite connection counts them in SQL, with the
+    same ``active = 1`` filter its ``get_messages()`` applies.
+    """
+    messages = getattr(getattr(db, "_store", None), "messages", None)
+    active_message_ids = getattr(messages, "active_message_ids", None)
+    if callable(active_message_ids):
+        return len(active_message_ids(session_id))
+    conn = getattr(db, "_conn", None)
+    lock = getattr(db, "_lock", None)
+    if conn is not None and lock is not None:
+        with lock:
+            row = conn.execute(_ACTIVE_MESSAGE_COUNT_SQL, (session_id,)).fetchone()
+        return int(row[0])
+    return None
+
+
 @dataclass
 class RunRecord:
     run_id: str
@@ -171,6 +196,7 @@ class RunRecord:
     error: str | None = None
     deltas: list[str] = field(default_factory=list)
     events: list[dict[str, Any]] = field(default_factory=list)
+    boundary_supported: bool = False
     worker_thread: threading.Thread | None = field(default=None, repr=False)
     permission_mode: str | None = None
 
@@ -381,6 +407,7 @@ class AgentPool:
             "usage": usage,
             "model": kwargs.get("response_model") or kwargs.get("model"),
             "provider": kwargs.get("provider"),
+            "provider_identity": self._custom_provider_identity(session_id, kwargs.get("provider")),
             "base_url": kwargs.get("base_url"),
             "api_mode": kwargs.get("api_mode"),
             "api_duration": kwargs.get("api_duration"),
@@ -388,6 +415,18 @@ class AgentPool:
             "ended_at": kwargs.get("ended_at"),
             "first_output_at": first_output_at,
         })
+
+    def _custom_provider_identity(self, session_id: str, provider: Any) -> str | None:
+        """Name the custom provider behind a request Hermes reports as plain "custom"."""
+        session = self._sessions.get(session_id)
+        if provider != "custom" or session is None:
+            return None
+        identity = str(getattr(session.agent, "requested_provider", "") or "").strip()
+        # The bridge builds agents from a resolved runtime, so only the session
+        # knows the selected name. It does not describe an active fallback.
+        if not identity.startswith("custom:") and getattr(session.agent, "_fallback_activated", None) is False:
+            identity = str(session.config.get("provider") or "").strip()
+        return identity if identity.startswith("custom:") else None
 
     @staticmethod
     def _boundary_interrupt_setter() -> Callable[[bool, int | None], None]:
@@ -1899,6 +1938,9 @@ class AgentPool:
         if db is None or not hasattr(db, "get_messages"):
             return None
         try:
+            count = _count_active_messages(db, session_id)
+            if count is not None:
+                return count
             return len(db.get_messages(session_id) or [])
         except Exception:
             return None
@@ -2019,7 +2061,7 @@ class AgentPool:
             if session.config.pop("mcp_restore_history", False) and conversation_history is None:
                 conversation_history = copy.deepcopy(session.history)
             run_id = uuid.uuid4().hex
-            record = RunRecord(run_id=run_id, session_id=session_id, permission_mode=permission_mode)
+            record = RunRecord(run_id=run_id, session_id=session_id, permission_mode=permission_mode, boundary_supported=session.boundary_supported)
             with self._lock:
                 self._runs[run_id] = record
                 session.title_generation = run_id
@@ -2212,6 +2254,7 @@ class AgentPool:
     def _run_chat_inner(self, session: AgentSession, record: RunRecord, message: Any, storage_message: Any | None = None, instructions: str | None = None, conversation_history: list[dict[str, Any]] | None = None, profile: str | None = None, force_compress: bool = False, workspace: str | None = None, source: str | None = None, reasoning_effort: str | None = None) -> None:
         with _profile_env(profile):
             _refresh_approval_allowlist()
+            _sync_shell_hooks()
             _install_execute_code_approval_memory_patch()
             # Studio tools called by their own name reach their toolset (bridge_studio_toolsets).
             from bridge_studio_toolsets import install_studio_toolset_routing
@@ -2656,6 +2699,19 @@ class AgentPool:
             session.boundary_pending_run_id = None
             self._clear_completed_boundary_interrupt(session.agent)
             return {"status": "cancelled", "session_id": session_id, "run_id": run_id}
+
+    def interrupt_foreground(self, session_id: str, expected_run_id: str) -> dict[str, Any]:
+        """Insert immediately without stopping background delegations or a later turn."""
+        with self._lock:
+            session = self._sessions.get(session_id)
+        if session is None:
+            return {"status": "not_running"}
+        with session.lock:
+            if not session.running or not expected_run_id or session.current_run_id != expected_run_id:
+                return {"status": "run_mismatch"}
+            session.agent.interrupt(None)
+        self._cancel_pending_approvals_for_generation(session_id, expected_run_id)
+        return {"status": "interrupted", "run_id": expected_run_id}
 
     def request_boundary_interrupt(
         self,

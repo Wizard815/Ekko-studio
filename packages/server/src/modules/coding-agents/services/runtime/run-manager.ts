@@ -1,8 +1,8 @@
-import { randomUUID } from 'node:crypto'
 import { launchApprovalMode, launchAsks, withApprovals } from '../approvals'
 import { needsApproval, type AgentAction } from '../approval-policy'
 import { trustRequestFromAction, watcherTrusts } from '../../../studio/public/watcher'
 import { CodexAppServerTurn } from '../codex/app-server-turn'
+import { claudeBoundaryReady } from '../claude-code/queue-boundary'
 import { startCodexApprovalTurn } from '../codex/approval-turn'
 import { cleanRoomNeedsRestart, parseCleanRoomCommand, spawnInCleanRoom } from '../cleanroom'
 import { STUDIO_TURN_CONTEXT_ENV, inlineTurnContextSettings, settingsFileHasTurnContextHook, writeTurnContextFile } from '../claude-code/turn-context'
@@ -19,8 +19,9 @@ import type { NativeAcpTurn } from '../../protocol/acp/turn'
 import type { DshAcpTurn } from '../dsh/acp-turn'
 import { startDshChatTurn } from '../dsh/chat-turn'
 import { agentUpdateLocked, noteAgentActivity } from '../update-lock'
+import { randomUUID } from 'node:crypto'
 import { dirname, join } from 'path'
-import { existsSync, accessSync, chmodSync, constants as fsConstants, readFileSync, writeFileSync } from 'fs'
+import { existsSync, accessSync, chmodSync, constants as fsConstants, readFileSync, writeFileSync, rmSync } from 'fs'
 import { spawn, type ChildProcess } from 'child_process'
 import { createSession, addMessage, getSession, updateSession, updateSessionStats } from '../../../studio/public/sessions'
 import type { ApiMode, CodingAgentImageInput } from '../../protocol/types'
@@ -36,7 +37,7 @@ import {
   startWorkspaceRunCheckpoint,
   updateContextTokenUsage,
 } from '../../../studio/public/run-state'
-import type { SessionState } from '../../../studio/contracts/runs/session'
+import type { SendSteering, SessionState } from '../../../studio/contracts/runs/session'
 import type { CanonicalResponsesEvent } from '../../protocol/adapters/responses-stream'
 import { normalizeWindowsCommandPath, windowsCmdShimExecution, windowsCommandNeedsShell } from '../../../studio/public/windows-command'
 import { killOwnedProcessTree } from '../../../studio/public/process-tree'
@@ -47,6 +48,7 @@ import { updateManagedPromptFileSync } from '../prompt-file'
 import { grokSessionExists, startGrokTurnProcess } from '../grok/turn-process'
 import { applyGrokStreamEvent } from '../grok/event-adapter'
 import { applyAntigravityStreamEvent } from '../antigravity/event-adapter'
+import { startAntigravitySteering } from '../antigravity/steering'
 import { startAntigravityTurnProcess } from '../antigravity/turn-process'
 import { CURSOR_COMPACT_UNSUPPORTED, startCursorTurnProcess } from '../cursor/turn-process'
 import { applyCursorStreamEvent } from '../cursor/event-adapter'
@@ -108,6 +110,8 @@ try {
 }
 
 export interface CodingAgentRunLaunch {
+  antigravitySteering?: boolean
+  codexSteering?: boolean
   cursorCli?: 'grok-build'
   ownerUserId?: number
   agentPreset?: string
@@ -215,6 +219,7 @@ export interface ManagedCodingAgentRun {
   startedAt: number
   exited: boolean
   nativeAcpTurn?: NativeAcpTurn
+  antigravitySteering?: ReturnType<typeof startAntigravitySteering>
   dshTurn?: DshAcpTurn
   currentChild?: ChildProcess
   currentChildKillTimer?: ReturnType<typeof setTimeout>
@@ -260,6 +265,8 @@ export interface ManagedCodingAgentRun {
   piDetachJsonl?: () => void
   piToolBlocks?: Map<string, { id: string; name: string; arguments: string; done: boolean }>
   piPendingError?: string
+  queueBoundaryPath?: string
+  queueBoundaryReached?: boolean
   piWillRetry?: boolean
   piFinalText?: string
   piFinishReason?: string
@@ -474,7 +481,7 @@ function hasManagedHermesMcpConfig(run: ManagedCodingAgentRun): boolean {
     if (!piHome) return false
     try {
       const config = readFileSync(join(piHome, 'mcp.json'), 'utf-8')
-      return config.includes('"ekko-studio-api"') && config.includes('"ekko-studio-plugins"') && config.includes('"ekko-studio-use"') && config.includes('"ekko-studio-interaction"')
+      return config.includes('"ekko-studio-api"') && config.includes('"ekko-studio-plugins"') && config.includes('"ekko-studio-devices"') && config.includes('"ekko-studio-use"') && config.includes('"ekko-studio-interaction"')
     } catch {
       return false
     }
@@ -484,7 +491,7 @@ function hasManagedHermesMcpConfig(run: ManagedCodingAgentRun): boolean {
     if (!grokHome) return false
     try {
       const config = readFileSync(join(grokHome, 'config.toml'), 'utf-8')
-      return config.includes('[mcp_servers.ekko-studio-api]') && config.includes('[mcp_servers.ekko-studio-plugins]') && config.includes('[mcp_servers.ekko-studio-use]') && config.includes('[mcp_servers.ekko-studio-interaction]')
+      return config.includes('[mcp_servers.ekko-studio-api]') && config.includes('[mcp_servers.ekko-studio-plugins]') && config.includes('[mcp_servers.ekko-studio-devices]') && config.includes('[mcp_servers.ekko-studio-use]') && config.includes('[mcp_servers.ekko-studio-interaction]')
     } catch {
       return false
     }
@@ -494,7 +501,7 @@ function hasManagedHermesMcpConfig(run: ManagedCodingAgentRun): boolean {
     if (!configDir) return false
     try {
       const config = readFileSync(join(configDir, 'opencode.json'), 'utf-8')
-      return config.includes('"ekko-studio-api"') && config.includes('"ekko-studio-plugins"') && config.includes('"ekko-studio-use"') && config.includes('"ekko-studio-interaction"')
+      return config.includes('"ekko-studio-api"') && config.includes('"ekko-studio-plugins"') && config.includes('"ekko-studio-devices"') && config.includes('"ekko-studio-use"') && config.includes('"ekko-studio-interaction"')
     } catch {
       return false
     }
@@ -504,7 +511,7 @@ function hasManagedHermesMcpConfig(run: ManagedCodingAgentRun): boolean {
   if (!codexHome) return false
   try {
     const config = readFileSync(join(codexHome, 'config.toml'), 'utf-8')
-    return ['api', 'plugins', 'browser', 'use', 'interaction'].every(toolset => config.includes(`[mcp_servers.ekko-studio-${toolset}]`))
+    return ['api', 'plugins', 'browser', 'devices', 'use', 'interaction'].every(toolset => config.includes(`[mcp_servers.ekko-studio-${toolset}]`))
   } catch {
     return false
   }
@@ -679,8 +686,8 @@ function appendChildStderr(run: ManagedCodingAgentRun, chunk: Buffer): string {
   return text.trim()
 }
 
-function exitErrorMessage(agentName: string, code: number | null, stderr?: string): string {
-  const message = `${agentName} exited with code ${code ?? 'unknown'}`
+function exitErrorMessage(agentName: string, code: number | null, stderr?: string, signal?: NodeJS.Signals | null): string {
+  const message = signal ? `${agentName} terminated by ${signal}` : `${agentName} exited with code ${code ?? 'unknown'}`
   const detail = String(stderr || '').trim()
   return detail ? `${message}: ${detail}` : message
 }
@@ -695,16 +702,16 @@ function appendedTextDelta(existing: string, next: string): string {
   return next
 }
 
-function terminateChildProcess(child?: ChildProcess) {
+function terminateChildProcess(child?: ChildProcess): NodeJS.Signals | undefined {
   if (!child || !child.pid || !childIsRunning(child)) return
   if (process.platform === 'win32') {
     try { killOwnedProcessTree(child.pid, () => { child.kill() }) } catch {}
     return
   }
   try {
-    process.kill(-child.pid, 'SIGINT')
+    if (process.kill(-child.pid, 'SIGINT')) return 'SIGINT'
   } catch {
-    try { process.kill(child.pid, 'SIGINT') } catch {}
+    try { if (process.kill(child.pid, 'SIGINT')) return 'SIGINT' } catch {}
   }
 }
 
@@ -1039,7 +1046,11 @@ export class CodingAgentRunManager {
       return { runId: run.id, messageId }
     }
     if (run.launch.agentId === 'antigravity') {
-      this.startAntigravityPrintTurn(run, text, systemPrompt, images)
+      try { this.startAntigravityPrintTurn(run, text, systemPrompt, images) }
+      catch (error) {
+        if (!childIsRunning(run.currentChild)) run.antigravitySteering?.close()
+        throw error
+      }
       return { runId: run.id, messageId }
     }
     if (run.launch.agentId === 'cursor') {
@@ -1453,6 +1464,9 @@ export class CodingAgentRunManager {
       // twice. The proxy still records usage (recordTargetUsage), not chat text.
       return
     }
+    // The app-server streams both deltas and tool activity. The scoped proxy
+    // accounts for usage separately and must not replay those same deltas.
+    if (run.launch.agentId === 'codex' && run.launch.codexSteering && !run.acceptingPrintEvent) return
     const responseEvent = this.normalizeCodexChatTextEvent(run, event)
     if (!responseEvent) return
     const storageSafeResponseEvent = truncateCodingAgentToolOutputEvent(responseEvent)
@@ -1546,6 +1560,7 @@ export class CodingAgentRunManager {
       const chatCompletionEvent = terminalError ? 'run.failed' : 'run.completed'
       const chatCompletionPayload: Record<string, unknown> = {
         event: chatCompletionEvent,
+        ...(run.queueBoundaryReached ? { interrupted: true, stop_reason: 'queue_insertion', boundary_guarantee: 'strict' } : {}),
         run_id: final?.id,
         response_id: final?.id,
         output: finalText,
@@ -1778,10 +1793,12 @@ export class CodingAgentRunManager {
     const shouldReportClosed = options.reportClosed !== false && (run.state.isWorking || Boolean(run.currentChild && !run.currentChild.killed))
     if (run.idleTimer) clearTimeout(run.idleTimer)
     if (run.currentChildKillTimer) clearTimeout(run.currentChildKillTimer)
+    run.antigravitySteering?.close()
     run.nativeAcpTurn?.cancel()
     run.nativeAcpTurn?.dispose()
     run.dshTurn?.cancel()
     run.dshTurn?.dispose()
+    this.clearQueueBoundary(run)
     run.piDetachJsonl?.()
     run.piDetachJsonl = undefined
     for (const request of run.piRpcRequests?.values() || []) {
@@ -1843,17 +1860,89 @@ export class CodingAgentRunManager {
     }
   }
 
+  private offerSteering(run: ManagedCodingAgentRun, send: SendSteering): () => void {
+    const state = run.state
+    const turnId = run.printResponseId
+    const active = () => state.runId === run.id && !run.exited && !run.stoppedByUser && !run.printCompleted
+      && run.printResponseId === turnId && childIsRunning(run.currentChild)
+    if (!turnId || !active() || state.source !== 'coding_agent') return () => {}
+    const refresh = () => this.emitToChat(run.launch.sessionId, 'queue.boundary.ready', { run_id: run.id })
+    const steering: NonNullable<SessionState['queueSteering']> = {
+      refresh,
+      runId: run.id, turnId, agent: run.launch.agentId,
+      mode: run.launch.mode, model: run.launch.model, permissionMode: run.launch.permissionMode,
+      send: (text, settle) => {
+        if (!active() || state.queueSteering !== steering) return settle('rejected')
+        return send(text, settle)
+      },
+      beforeInsert: () => {
+        // Start a fresh assistant segment after the recorded user message.
+        run.printText = ''
+        run.codexChatText = ''
+        run.printTextStarted = false
+        run.printMessageId = 'msg_' + randomUUID()
+      },
+    }
+    state.queueSteering = steering
+    refresh()
+    return () => {
+      if (state.queueSteering !== steering) return
+      state.queueSteering = undefined
+      state.queueInsertion?.endSteering?.()
+      refresh()
+    }
+  }
+
+  private offerQueueBoundary(run: ManagedCodingAgentRun, marker: string) {
+    const turnId = run.printResponseId
+    const child = run.currentChild
+    if (!turnId || run.state.runId !== run.id || run.stoppedByUser || run.exited) return
+    // Claude replaces printResponseId on every message_start but runs one child
+    // per turn. Pi keeps its child across turns, so there the response id counts.
+    const sameTurn = () => run.currentChild === child
+      && (run.launch.agentId === 'claude-code' || run.printResponseId === turnId)
+    run.state.safeQueueInsertion = {
+      runId: run.id, turnId,
+      request: () => {
+        if (run.exited || run.stoppedByUser || run.printCompleted || !sameTurn()
+          || run.state.runId !== run.id || !childIsRunning(run.currentChild)) return { status: 'not_running' }
+        // Only the native batch hook can consume this marker. Never send an
+        // interrupt based on streamed tool events or an elapsed timeout.
+        writeFileSync(marker, '', { flag: 'wx', mode: 0o600 })
+        return { status: 'accepted', phase: 'tool_batch' }
+      },
+      cancel: () => { try { rmSync(marker, { force: true }) } catch {} },
+    }
+    this.emitToChat(run.launch.sessionId, 'queue.boundary.ready', { run_id: run.id })
+  }
+
+  private clearQueueBoundary(run: ManagedCodingAgentRun) {
+    const marker = run.queueBoundaryPath
+    if (!marker) return
+    if (run.state.safeQueueInsertion?.runId === run.id) run.state.safeQueueInsertion = undefined
+    for (const path of [marker, marker + '.ready', marker + '.reached']) {
+      try { rmSync(path, { force: true }) } catch {}
+    }
+    run.queueBoundaryPath = undefined
+  }
+
   private startPiRpcProcess(run: ManagedCodingAgentRun) {
     // Studio's Pi extension asks before commands and file writes (Studio's approval card).
     if (launchAsks(run.launch)) {
       run.launch.env = { ...(run.launch.env || {}), HERMES_PI_ASK: '1' }
     }
+    // Pi processes are disposed after one prompt. Never reuse a pending request
+    // if the previous process crashed or a session was reopened.
+    const promptPath = run.launch.env?.HERMES_PI_DYNAMIC_PROMPT_FILE
+    const env = run.launch.mode === 'global'
+      ? { ...process.env, ...(run.launch.env || {}) }
+      : isolatedCodingAgentChildEnv(run.launch.env)
+    if (promptPath) {
+      run.queueBoundaryPath = promptPath + '.boundary-' + randomUUID()
+      env.HERMES_PI_QUEUE_BOUNDARY = run.queueBoundaryPath
+    }
     const child = spawnCodingAgentChild(run.launch.command, run.launch.args, {
-      cwd: codingAgentWorkingDirectory(run.launch),
-      env: run.launch.mode === 'global'
-        ? { ...process.env, ...(run.launch.env || {}) }
-        : isolatedCodingAgentChildEnv(run.launch.env),
-      pipeStdin: true,
+      cwd: codingAgentWorkingDirectory(run.launch), env, pipeStdin: true,
     })
     run.currentChild = child
     run.currentChildStderr = ''
@@ -2048,6 +2137,15 @@ export class CodingAgentRunManager {
     }
 
     if (event.type === 'extension_ui_request') {
+      const boundary = run.queueBoundaryPath
+      if (boundary && event.method === 'notify' && run.turnActive && run.state.runId === run.id) {
+        if (event.message === 'studio:queue:ready') {
+          this.offerQueueBoundary(run, boundary)
+        } else if (event.message === 'studio:queue:reached' && run.state.queueInsertion?.guarantee === 'strict') {
+          run.queueBoundaryReached = true
+          run.state.safeQueueInsertion = undefined
+        }
+      }
       if (event.method === 'notify' || event.method === 'setStatus' || event.method === 'setWidget'
         || event.method === 'setTitle' || event.method === 'set_editor_text') return
       const approvalId = String(event.id || '').trim()
@@ -2264,7 +2362,8 @@ export class CodingAgentRunManager {
 
     if (event.type === 'agent_settled') {
       if (run.piWillRetry) return
-      if (run.piPendingError) {
+      if (run.state.safeQueueInsertion?.runId === run.id) run.state.safeQueueInsertion = undefined
+      if (run.piPendingError && !(run.queueBoundaryReached && run.piFinishReason === 'aborted')) {
         this.failClaudePrintTurn(run, run.piPendingError)
         return
       }
@@ -2368,12 +2467,16 @@ export class CodingAgentRunManager {
       '--include-partial-messages',
       '--verbose',
     ]
+    const env = run.launch.mode === 'global'
+      ? { ...process.env, ...(run.launch.env || {}) }
+      : isolatedCodingAgentChildEnv(run.launch.env)
+    run.queueBoundaryReached = false
+    if (run.launch.promptFile) {
+      run.queueBoundaryPath = run.launch.promptFile + '.boundary-' + randomUUID()
+      env.EKKO_CLAUDE_QUEUE_BOUNDARY = run.queueBoundaryPath
+    }
     const child = spawnCodingAgentChild(run.launch.command, args, {
-      cwd: codingAgentWorkingDirectory(run.launch),
-      env: run.launch.mode === 'global'
-        ? { ...process.env, ...(run.launch.env || {}), ...turn.env }
-        : { ...isolatedCodingAgentChildEnv(run.launch.env), ...turn.env },
-      pipeStdin: true,
+      cwd: codingAgentWorkingDirectory(run.launch), env: { ...env, ...turn.env }, pipeStdin: true,
     })
     run.currentChild = child
 
@@ -2432,6 +2535,8 @@ export class CodingAgentRunManager {
       if (stdoutBuffer.trim()) this.handleClaudePrintLine(run, stdoutBuffer)
       run.claudeControlStdin = undefined
       this.denyOpenApprovals(run, 'The agent stopped')
+      if (run.queueBoundaryPath && code === 0) run.queueBoundaryReached = existsSync(run.queueBoundaryPath + '.reached')
+      this.clearQueueBoundary(run)
       if (run.currentChildKillTimer) clearTimeout(run.currentChildKillTimer)
       run.currentChildKillTimer = undefined
       run.currentChild = undefined
@@ -2544,6 +2649,11 @@ export class CodingAgentRunManager {
     if ((event.type === 'assistant' || event.type === 'user') && event.message) {
       this.handleClaudeTopLevelMessage(run, event.message)
       return
+    }
+
+    if (event.type === 'system' && event.subtype === 'init' && run.queueBoundaryPath
+      && claudeBoundaryReady(run.queueBoundaryPath, event.claude_code_version, event.session_id)) {
+      this.offerQueueBoundary(run, run.queueBoundaryPath)
     }
 
     if (event.type === 'system' && event.subtype === 'compact_boundary') {
@@ -2929,7 +3039,9 @@ export class CodingAgentRunManager {
     run.nativeCompactCommandActive = false
     run.printCompleted = true
     const text = run.printText || ''
-    const output = run.printTextStarted
+    // AGY can end on a denied tool. The pre-tool text is already in history.
+    const replay = run.launch.agentId === 'antigravity' && this.codexLastRunMessageIsToolBoundary(run)
+    const output = run.printTextStarted && !replay
       ? [{
           type: 'message',
           id: run.printMessageId,
@@ -2938,7 +3050,7 @@ export class CodingAgentRunManager {
           content: [{ type: 'output_text', text, annotations: [] }],
         }]
       : []
-    if (run.printTextStarted) {
+    if (output.length) {
       this.handleClaudePrintResponseEvent(run, {
         type: 'response.output_text.done',
         data: {
@@ -3011,6 +3123,7 @@ export class CodingAgentRunManager {
       toolStarted: item => this.handleCodexItemStarted(run, item), toolCompleted: item => this.handleCodexItemCompleted(run, item),
       completeAfterUsage: (event, payload) => this.emitAndMarkPrintChatRunCompletedAfterUsage(run, event, payload),
       complete: usage => this.completeClaudePrintTurn(run, usage), fail: message => this.failClaudePrintTurn(run, message),
+      offerSteering: send => this.offerSteering(run, send),
       requestApproval: request => this.requestCodingAgentApproval(run, request),
     }
   }
@@ -3028,6 +3141,7 @@ export class CodingAgentRunManager {
       emit: (event, payload) => this.emitToChat(run.launch.sessionId, event, payload),
       completeAfterUsage: (event, payload) => this.emitAndMarkPrintChatRunCompletedAfterUsage(run, event, payload),
       complete: () => this.completeClaudePrintTurn(run), fail: message => this.failClaudePrintTurn(run, message),
+      offerSteering: send => this.offerSteering(run, send),
       requestApproval: request => this.requestCodingAgentApproval(run, request),
     })
   }
@@ -3204,20 +3318,22 @@ export class CodingAgentRunManager {
     const turnInput = systemPrompt.trim()
       ? `${systemPrompt.trim()}\n\n${input}`
       : input
+    const steering = run.antigravitySteering = startAntigravitySteering(run, send => this.offerSteering(run, send))
+    const env = { ...run.launch.env, ...steering?.env }
     const child = startAntigravityTurnProcess({
       command: run.launch.command,
       baseArgs: run.launch.args,
       asks: launchAsks(run.launch),
       workspaceDir,
-      env: run.launch.mode === 'global'
-        ? { ...process.env, ...(run.launch.env || {}) }
-        : isolatedCodingAgentChildEnv(run.launch.env),
+      env: run.launch.mode === 'global' ? { ...process.env, ...env } : isolatedCodingAgentChildEnv(env),
       nativeSessionId,
       resume: run.nativeResumeReady === true && Boolean(nativeSessionId),
       input: turnInput,
       images,
       onEvent: (event) => {
         this.touch(run)
+        const receipt = steering?.stream(event)
+        if (receipt) return receipt
         applyAntigravityStreamEvent(event, {
           text: value => this.appendCodexText(run, value, true),
           thought: value => this.appendCodexReasoning(run, value),
@@ -3258,11 +3374,13 @@ export class CodingAgentRunManager {
         if (text) logger.debug({ runId: run.id, sessionId: run.launch.sessionId, text }, '[coding-agent-run] antigravity stderr')
       },
       onError: (err) => {
+        steering?.close()
         run.currentChild = undefined
         logger.warn({ err, runId: run.id, sessionId: run.launch.sessionId }, '[coding-agent-run] antigravity failed to start')
         if (!run.printCompleted) this.failAntigravityTurn(run, childProcessErrorMessage(err, run.launch.agentId))
       },
       onClose: (code) => {
+        steering?.close()
         if (run.currentChildKillTimer) clearTimeout(run.currentChildKillTimer)
         run.currentChildKillTimer = undefined
         run.currentChild = undefined
@@ -3521,7 +3639,8 @@ export class CodingAgentRunManager {
     // App-server accepts config overrides but uses thread/start for the selected model.
     const configArgs = run.launch.args.flatMap((arg, i, args) =>
       (arg === '-c' || arg === '--config') && i + 1 < args.length ? [arg, args[i + 1]] : [])
-    const args = ask ? ['app-server', '--stdio', ...configArgs, ...CODEX_REASONING_SUMMARY_ARGS]
+    const appServer = ask || (run.launch.permissionMode === 'full_access' && run.launch.codexSteering === true)
+    const args = appServer ? ['app-server', '--stdio', ...configArgs, ...CODEX_REASONING_SUMMARY_ARGS]
       : run.launch.agentNativeSessionId && run.nativeResumeReady
       ? ['exec', 'resume', ...commonArgs, run.launch.agentNativeSessionId, '-']
       : ['exec', ...commonArgs, '--cd', run.launch.workspaceDir, '-']
@@ -3535,8 +3654,11 @@ export class CodingAgentRunManager {
     })
     run.currentChild = child
 
+    // Keep the protocol result and the signal actually sent local to this child.
+    let turnStatus: string | undefined
+    let cleanupSignal: NodeJS.Signals | undefined
     let stdoutBuffer = ''
-    if (!ask) child.stdout?.on('data', (chunk: Buffer) => {
+    if (!appServer) child.stdout?.on('data', (chunk: Buffer) => {
       this.touch(run)
       stdoutBuffer += chunk.toString('utf8')
       const lines = stdoutBuffer.split(/\r?\n/)
@@ -3554,17 +3676,26 @@ export class CodingAgentRunManager {
       child.stdin.on('error', (err) => {
         logger.warn({ err, runId: run.id, sessionId: run.launch.sessionId }, '[coding-agent-run] codex stdin input failed')
       })
-      if (ask) {
+      if (appServer) {
         startCodexApprovalTurn(child, {
+          // Reached only when this chat does not ask (/yolo, a clean room, Full Access).
+          fullAccess: !launchAsks(run.launch),
+          onSteering: run.launch.codexSteering ? send => this.offerSteering(run, send) : undefined,
           threadId: run.nativeResumeReady ? run.launch.agentNativeSessionId : undefined,
           cwd: run.launch.workspaceDir, model: run.launch.model, effort: run.launch.reasoningEffort, instructions: promptArgument || undefined, text: input, images,
         }, request => this.requestCodingAgentApproval(run, request), frame => {
+          if (run.currentChild !== child || run.exited || run.stoppedByUser) return
+          // The approval adapter has already matched the thread and turn IDs.
+          if (frame.method === 'turn/completed') turnStatus = frame.params.turn.status
           this.touch(run)
           this.handleCodexExecLine(run, JSON.stringify(frame))
-        }, () => { if (childIsRunning(child)) {
-          run.currentChildKillTimer = setTimeout(() => terminateChildProcess(child), 1500)
+        }, () => {
+          if (run.currentChild !== child || !childIsRunning(child) || run.exited || run.stoppedByUser) return
+          run.currentChildKillTimer = setTimeout(() => {
+            if (run.currentChild === child) cleanupSignal = terminateChildProcess(child)
+          }, 1500)
           run.currentChildKillTimer.unref()
-        } })
+        })
       } else child.stdin.end(`${input}\n`)
     }
 
@@ -3591,18 +3722,24 @@ export class CodingAgentRunManager {
 
     // Native stdout owns global usage. Drain it before final accounting and
     // model lookup; `exit` can precede the last JSONL bytes.
-    child.on(ask || run.launch.mode === 'global' ? 'close' : 'exit', (code: number | null) => {
+    child.on(appServer || run.launch.mode === 'global' ? 'close' : 'exit', (code: number | null, signal: NodeJS.Signals | null) => {
+      if (run.currentChild !== child) return
       if (stdoutBuffer.trim()) this.handleCodexExecLine(run, stdoutBuffer)
-      this.codexChildClosed(run, code)
+      this.codexChildClosed(run, { code, signal, turnStatus, cleanupSignal })
     })
   }
 
   /** A Codex turn's process ended: read its accounting and finish the turn. */
-  private codexChildClosed(run: ManagedCodingAgentRun, code: number | null) {
+  private codexChildClosed(run: ManagedCodingAgentRun, exit: {
+    code: number | null
+    signal: NodeJS.Signals | null
+    turnStatus?: string
+    cleanupSignal?: NodeJS.Signals
+  }) {
     if (run.currentChildKillTimer) clearTimeout(run.currentChildKillTimer)
     run.currentChildKillTimer = undefined
     run.currentChild = undefined
-    logger.info({ runId: run.id, sessionId: run.launch.sessionId, code }, '[coding-agent-run] codex exec exited')
+    logger.info({ runId: run.id, sessionId: run.launch.sessionId, ...exit }, '[coding-agent-run] codex exec exited')
     const nativeSessionId = run.launch.agentNativeSessionId
     if (run.launch.mode === 'global' && nativeSessionId && run.nativeTurnStartedAt) {
       const home = run.launch.env?.CODEX_HOME || process.env.CODEX_HOME || join(getCodingAgentGlobalHome(), '.codex')
@@ -3618,13 +3755,13 @@ export class CodingAgentRunManager {
           }
           return
         }
-        this.finishCodexExecTurn(run, code)
+        this.finishCodexExecTurn(run, exit)
       }).catch(err => {
         run.nativeCompletionPending = false
         logger.warn({ err, runId: run.id }, '[coding-agent-run] failed to read native model metadata')
-        if (!run.exited && !run.stoppedByUser) this.finishCodexExecTurn(run, code)
+        if (!run.exited && !run.stoppedByUser) this.finishCodexExecTurn(run, exit)
       })
-    } else this.finishCodexExecTurn(run, code)
+    } else this.finishCodexExecTurn(run, exit)
   }
 
   /** A Codex turn on its app-server, where Codex asks Studio before it acts. */
@@ -3648,47 +3785,84 @@ export class CodingAgentRunManager {
       if (text) logger.debug({ runId: run.id, sessionId: run.launch.sessionId, text }, '[coding-agent-run] codex app-server stderr')
     })
     child.stdin?.on('error', err => logger.warn({ err, runId: run.id }, '[coding-agent-run] codex app-server stdin failed'))
-    let completed = false
-    const turn = new CodexAppServerTurn(child, {
-      notify: (method, params) => { this.touch(run); this.handleCodexProtocolEvent(run, method, params) },
-      ask: request => this.askApproval(run, request),
-    })
+    // How the turn ended (Codex's own status), and the signal Studio sent to a process that stayed.
+    let turnStatus: string | undefined
+    let cleanupSignal: NodeJS.Signals | undefined
+    let stopping = false
+    const current = () => run.currentChild === child && !run.exited && !run.stoppedByUser
     const stop = () => {
+      if (stopping) return
+      stopping = true
       try { child.stdin?.end() } catch {}
-      run.currentChildKillTimer = setTimeout(() => { if (childIsRunning(child)) terminateChildProcess(child) }, 1500)
+      if (!current() || !childIsRunning(child)) return
+      run.currentChildKillTimer = setTimeout(() => {
+        if (run.currentChild === child) cleanupSignal = terminateChildProcess(child)
+      }, 1500)
+      run.currentChildKillTimer.unref()
     }
+    const failed = (message: string) => {
+      if (!current()) return
+      run.codexTurnFailed = true
+      run.codexPendingError = message
+    }
+    const turn = new CodexAppServerTurn(child, {
+      notify: (method, params) => {
+        if (!current()) return
+        this.touch(run)
+        this.handleCodexProtocolEvent(run, method, params)
+        if (method !== 'turn/completed') return
+        turnStatus = String(params.turn?.status || 'completed')
+        if (turnStatus !== 'completed') failed(String(params.turn?.error?.message || `Codex turn ${turnStatus}`))
+        stop()
+      },
+      ask: request => this.askApproval(run, request),
+      onSteering: run.launch.codexSteering ? send => this.offerSteering(run, send) : undefined,
+    })
     void turn.run({
       threadId: run.nativeResumeReady ? run.launch.agentNativeSessionId || undefined : undefined,
       cwd: run.launch.workspaceDir,
       text: input,
       images: images.map(image => String(image.path || '')).filter(Boolean),
       developerInstructions: developerInstructions || undefined,
-    }).then(() => { completed = true; stop() }).catch(error => {
-      if (!run.stoppedByUser) run.codexPendingError = error instanceof Error ? error.message : String(error)
+    }).then(() => { turnStatus ||= 'completed'; stop() }).catch(error => {
+      failed(error instanceof Error ? error.message : String(error))
       stop()
     })
     child.on('error', err => {
+      if (run.currentChild !== child) return
+      if (run.currentChildKillTimer) clearTimeout(run.currentChildKillTimer)
+      run.currentChildKillTimer = undefined
       run.currentChild = undefined
       logger.warn({ err, runId: run.id }, '[coding-agent-run] codex app-server failed to start')
       if (!run.printCompleted) this.failCodexExecTurn(run, childProcessErrorMessage(err, run.launch.agentId))
     })
-    child.on('close', code => {
+    child.on('close', (code, signal) => {
+      if (run.currentChild !== child) return
       this.denyOpenApprovals(run, 'The agent stopped')
-      this.codexChildClosed(run, completed ? 0 : code || 1)
+      // Exiting cleanly is not finishing the turn.
+      if (!turnStatus && code === 0 && !run.codexPendingError) failed('Codex app-server closed before the turn completed')
+      this.codexChildClosed(run, { code, signal, turnStatus, cleanupSignal })
     })
   }
 
-  private finishCodexExecTurn(run: ManagedCodingAgentRun, code: number | null) {
-    if (run.stoppedByUser) return
+  private finishCodexExecTurn(run: ManagedCodingAgentRun, exit: {
+    code: number | null
+    signal: NodeJS.Signals | null
+    turnStatus?: string
+    cleanupSignal?: NodeJS.Signals
+  }) {
+    if (run.exited || run.stoppedByUser) return
     if (run.pendingChatCompletionEvent) {
       void this.emitAndMarkPrintChatRunCompletedAfterUsage(run, run.pendingChatCompletionEvent, run.pendingChatCompletionPayload)
       return
     }
-    if (code === 0 && !run.codexTurnFailed) {
+    const { code, signal, turnStatus, cleanupSignal } = exit
+    const cleanedUp = turnStatus === 'completed' && code === null && signal != null && signal === cleanupSignal
+    if ((code === 0 || cleanedUp) && !run.codexTurnFailed) {
       this.completeCodexExecTurn(run, run.codexPendingUsage)
       return
     }
-    const error = run.codexPendingError || exitErrorMessage('Codex', code, run.currentChildStderr)
+    const error = run.codexPendingError || exitErrorMessage('Codex', code, run.currentChildStderr, signal)
     this.recoverNativeSessionAfterContextOverflow(run, error, 'recover')
     this.handleClaudePrintResponseEvent(run, {
       type: 'response.failed',
@@ -3959,7 +4133,15 @@ export class CodingAgentRunManager {
   }
 
   private codexItemType(item: any): string {
-    return String(item?.type || item?.item_type || item?.itemType || '').trim()
+    const type = String(item?.type || item?.item_type || item?.itemType || '').trim()
+    // app-server v2 uses camelCase, exec JSONL uses snake_case.
+    switch (type) {
+      case 'commandExecution': return 'command_execution'
+      case 'mcpToolCall': return 'mcp_tool_call'
+      case 'fileChange': return 'file_change'
+      case 'webSearch': return 'web_search'
+      default: return type
+    }
   }
 
   private isCodexToolItem(itemType: string): boolean {
@@ -4016,7 +4198,7 @@ export class CodingAgentRunManager {
   }
 
   private codexToolOutput(item: any): string {
-    const value = item.aggregated_output ?? item.output ?? item.result ?? item.error?.message ?? ''
+    const value = item.aggregated_output ?? item.aggregatedOutput ?? item.output ?? item.result ?? item.error?.message ?? ''
     if (typeof value === 'string') return value
     try {
       return JSON.stringify(value)

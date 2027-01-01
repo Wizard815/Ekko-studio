@@ -29,8 +29,9 @@ export function inlineTurnContextSettings(): string {
   return JSON.stringify(withStudioTurnContextHook({}))
 }
 
-/** The launch's own settings file already carries the hook (written by a Studio that knows it). */
+/** The launch's own settings (a file, or inline JSON in global mode) already carry the hook (written by a Studio that knows it). */
 export function settingsFileHasTurnContextHook(path: string): boolean {
+  if (path.trimStart().startsWith('{')) return path.includes(STUDIO_TURN_CONTEXT_ENV)
   try { return readFileSync(path, 'utf8').includes(STUDIO_TURN_CONTEXT_ENV) } catch { return false }
 }
 

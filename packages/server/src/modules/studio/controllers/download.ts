@@ -4,6 +4,7 @@ import {
   createFileProvider,
   localProvider,
   isInUploadDir,
+  isSensitivePath,
   validatePath,
   resolveProfileFilePath,
 } from '../services/files/file-provider'
@@ -99,6 +100,12 @@ export async function download(ctx: any) {
     const validPath = ctx.state?.sessionShare
       ? await authorizeShareDownload(ctx.state.sessionShare, filePath)
       : isAbsolute(filePath) ? authorizeAbsoluteDownload(ctx, validatePath(filePath)) : authorizeProfileDownload(ctx, resolveProfileFilePath(filePath, profile))
+
+    if (isSensitivePath(basename(validPath))) {
+      ctx.status = 403
+      ctx.body = { error: 'Cannot download sensitive file', code: 'permission_denied' }
+      return
+    }
 
     // Choose provider: always use local for upload directory files
     let data: Buffer

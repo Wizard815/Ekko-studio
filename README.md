@@ -19,11 +19,11 @@
 
 <p align="center">
   <a href="https://www.npmjs.com/package/ekko-studio"><img src="https://img.shields.io/npm/v/ekko-studio?style=flat-square&color=blue" alt="npm version"/></a>
-  <a href="https://github.com/EKKOLearnAI/ekko-studio/blob/main/LICENSE"><img src="https://img.shields.io/npm/l/ekko-studio?style=flat-square" alt="license"/></a>
+  <a href="https://github.com/EKKOLearnAI/ekko-studio/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="MIT License"/></a>
   <a href="https://github.com/EKKOLearnAI/ekko-studio/stargazers"><img src="https://img.shields.io/github/stars/EKKOLearnAI/ekko-studio?style=flat-square" alt="stars"/></a>
 </p>
 
-## This fork (Wizard815/hermes-studio): test branch and upgrade guide
+## This fork (Wizard815/Ekko-studio): test branch and upgrade guide
 
 This fork adds herdr, Pondering Orb, Mattermost, Home Assistant, Unraid and
 Agent work (Vikunja tasks and approvals) on top of the newest Ekko Studio,
@@ -69,8 +69,8 @@ move a chat to herdr only when you want its agent in a terminal.
 Needs Docker with the compose plugin and about 7 GB of disk.
 
 ```bash
-git clone -b studio-herder https://github.com/Wizard815/hermes-studio.git
-cd hermes-studio
+git clone -b studio-herder https://github.com/Wizard815/Ekko-studio.git
+cd Ekko-studio
 docker compose up -d --build
 docker compose logs -f hermes-webui
 ```
@@ -95,7 +95,7 @@ appdata folder, owned by 99:100: see [`docs/unraid.md`](./docs/unraid.md).
    container's appdata folder on Unraid). This copy is the surest way back.
 2. **Get the branch:**
    - Compose (same checkout): `git fetch origin && git checkout studio-herder && git pull`
-   - Unraid / plain Docker (new folder): `git clone -b studio-herder https://github.com/Wizard815/hermes-studio.git`
+   - Unraid / plain Docker (new folder): `git clone -b studio-herder https://github.com/Wizard815/Ekko-studio.git`
 3. **Build the image** (about 5 minutes):
    - Compose: `docker compose up -d --build`
    - Unraid / plain Docker: `docker build -t hermes-studio:studio-herder .`
@@ -846,13 +846,18 @@ full ownership tree, dependency rules, and API migration contract, see
 
 ## License
 
-[BSL-1.1](./LICENSE)
+Ekko Studio uses the [MIT License](./LICENSE). This covers the desktop and web
+apps, server, `ekko-studio` and `hermes-web-ui` npm packages and CLIs, firmware,
+release artifacts, and documentation in this repository. Third-party components
+and other materials with separate license notices retain their own terms.
 
-The license covers Ekko Studio, the `hermes-web-ui` npm package and CLI,
-desktop applications, firmware, release
-artifacts, documentation, and associated files in this repository.
+The MCP entry point is `bin/ekko-studio-mcp.mjs`; tools use the `ekko_studio_*` prefix. Existing `hermes-studio-mcp` / `hermes-web-ui-mcp` commands and `hermes_studio_*` calls remain compatible. Restart the MCP client to discover the new tool names. Studio migrates managed server configurations to `ekko-studio-api`, `ekko-studio-plugins`, `ekko-studio-browser`, `ekko-studio-devices`, `ekko-studio-use`, and `ekko-studio-interaction`.
 
-The MCP entry point is `bin/ekko-studio-mcp.mjs`; tools use the `ekko_studio_*` prefix. Existing `hermes-studio-mcp` / `hermes-web-ui-mcp` commands and `hermes_studio_*` calls remain compatible. Restart the MCP client to discover the new tool names. Studio migrates managed server configurations to `ekko-studio-api`, `ekko-studio-browser`, `ekko-studio-devices`, `ekko-studio-use`, and `ekko-studio-interaction`.
+Local Desktop super administrators can use `ekko_studio_devices_list` to count devices where automatic login succeeds and sessions are readable. Use the returned device ID with `ekko_studio_devices_sessions_list` to browse sessions by page. `ekko_studio_devices_session_get` reads the visible transcript, optionally limited to the last `turns` user turns. On explicit request, `ekko_studio_devices_session_import` copies the entire conversation into a new session in the current local Profile. Each copy gets a new ID and includes only user and assistant text, excluding tool calls, results, reasoning and attachments. The original stays on the remote device.
+
+For remote commands, update both installations and use a super administrator account on each. Configure automatic login for a trusted device, then enable and confirm AI terminal access for that device in the Studio tab of Desktop device connections. The grant lasts for the current login. Unchecking it closes the AI terminals this client opened on that device. Prefer HTTPS or Tailscale.
+
+When the device list shows `terminal_enabled`, use `ekko_studio_devices_terminal_exec` to run a non-interactive command. The default timeout is 30 seconds and the maximum is 10 minutes. Both execution and `ekko_studio_devices_terminal_open` reuse one shell per chat and device, preserving the working directory and environment. Each shell runs one command at a time. Each destination accepts up to four MCP terminals and closes them after five idle minutes. Use `ekko_studio_devices_terminal_close` to release a shell early. Cancellation and timeouts close the shell. After a disconnect, verify the outcome before retrying.
 
 ## Privacy
 

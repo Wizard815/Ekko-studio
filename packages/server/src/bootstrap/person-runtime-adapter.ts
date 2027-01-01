@@ -22,6 +22,14 @@ configurePersonRuntime({
     const { providerConfig } = resolveAgentGatewayModelConfigs({ ...config, provider: selection.provider, model: selection.model })
     const client = createModelClient(providerConfig, { fetch: createEkkoAuthorizedProviderFetch({ profile: selection.profile, provider: selection.provider, model: selection.model, accessToken: config.apiKey }) })
     const guarded = personBudgetedClient(client, input)
+    if (input.purpose === 'task_title') {
+      // One text request, with no Agent tool loop, history, memory or model retries.
+      const response = await guarded.create({
+        model: selection.model, signal: input.signal, maxTokens: 512,
+        messages: [{ role: 'system', content: input.systemPrompt }, ...input.messages],
+      })
+      return response.content
+    }
     const registry = new AgentToolRegistry()
     for (const tool of input.tools) registry.register({ definition: { name: tool.name, description: tool.description, parameters: tool.parameters }, async execute(args) {
       input.beforeRequest?.()
@@ -38,13 +46,17 @@ configurePersonRuntime({
       ephemeralContext: true, reasoningEffort: input.reasoningEffort, onEvent: input.onEvent })
     return result.output.content
   },
-  async nativeModels(runtime, identity) {
-    if (isPluginAgentId(runtime)) return pluginAgent(runtime).models(identity)
-    const result = await getCodingAgentModels({ agent: runtime })
+  async nativeModels(runtime, identity, selection) {
+    if (isPluginAgentId(runtime)) {
+      const agent = pluginAgent(runtime)
+      return selection ? agent.models({ ...identity, surface: 'ui' }, false, undefined, selection) : agent.models(identity)
+    }
+    const result = await getCodingAgentModels({ agent: runtime, selection })
     const catalog = result.agents[0]
     return { status: catalog?.status || 'unsupported', models: catalog?.models.filter(m => !m.hidden).map(m => ({ id: m.id, name: m.name, isDefault: m.isDefault, reasoningEffort: m.reasoningEffort, reasoningEfforts: m.reasoningEfforts })) || [] }
   },
   execute: executePersonTask,
+  safeInsertion: input => getChatRunServer()?.taskSafeInsertion(input),
   async interruptForInsertion(sessionId, expectedRunId, expectedRunMarker) {
     const server = getChatRunServer()
     if (!server) throw new Error('Chat runtime unavailable')

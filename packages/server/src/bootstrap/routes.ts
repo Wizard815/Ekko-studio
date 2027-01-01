@@ -1,3 +1,4 @@
+import { deviceSessionRoutes } from '../modules/studio/routes/device-sessions'
 import { desktopBrowserRoutes } from '../modules/studio/routes/desktop-browser'
 import { studioPluginRoutes } from '../modules/studio/routes/plugins'
 import './provider-store-adapter'
@@ -167,6 +168,7 @@ export function registerRoutes(app: any, authMiddleware: Array<(ctx: Context, ne
   app.use(studioAgentRoutes.routes())
   app.use(studioPluginRoutes.routes())
   app.use(desktopBrowserRoutes.routes())
+  app.use(deviceSessionRoutes.routes())
   app.use(mcuDeviceRoutes.routes())
   app.use(appConnectionRoutes.routes())
   app.use(uploadRoutes.routes())

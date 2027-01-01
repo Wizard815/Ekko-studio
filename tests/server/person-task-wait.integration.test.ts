@@ -150,6 +150,45 @@ it('sends a waiting reply while keeping the collaboration stage active without a
   expect(f.runtime.model).not.toHaveBeenCalled()
 })
 
+it('presents dispatch-time input as history before recent decisions and offers no tools on explicit stop', async () => {
+  const { addMessage } = await import('../../packages/server/src/modules/studio/repositories/session-store')
+  const { deliverPersonResults } = await import('../../packages/server/src/modules/studio/services/person/delivery')
+  const { personResultPrompt } = await import('../../packages/server/src/modules/studio/services/person/result-prompt')
+  const session_id = 'person-main-1', link = 'https://example.test/pull/4046'
+  addMessage({ session_id, role: 'user', content: link })
+  const completed = await f.create(), stopped = await f.create()
+  addMessage({ session_id, role: 'user', content: '取消审核，不合并' })
+  await f.tasks.applyPersonTask(1, { action: 'stop', task_id: stopped.task.id, execution_id: stopped.execution.id,
+    expected_revision: stopped.task.revision, idempotency_key: randomUUID() })
+  await f.run(completed.task.id)
+  await deliverPersonResults()
+  const calls = vi.mocked(f.runtime.deliver).mock.calls
+  expect(calls).toHaveLength(2)
+  for (const [result] of calls) {
+    const prompt = personResultPrompt(result)
+    const agent = await chat.createPersonChatAgent(1, session_id, { executionId: result.executionId, claimId: result.claimId })
+    const model = scripted((_step, request) => {
+      const texts = request.messages.map(m => m.content)
+      expect(texts).not.toContain(link)
+      const recent = texts.findIndex(text => text.includes('取消审核，不合并'))
+      expect(recent).toBeGreaterThanOrEqual(0)
+      const dispatch = texts.findIndex(text => text.includes('task_origin_history') && text.includes(link))
+      if (result.executionId === stopped.execution.id) {
+        expect(dispatch).toBe(-1)
+        expect(request.tools ?? []).toEqual([])
+      } else {
+        expect(dispatch).toBeGreaterThanOrEqual(0)
+        expect(dispatch).toBeLessThan(recent)
+        expect(request.tools?.some(tool => tool.name === 'bot_task_control')).toBe(true)
+      }
+      return { content: '已知悉', finishReason: 'stop' }
+    })
+    await agent.run({ messages: [...prompt.messages, { role: 'user', content: prompt.input }], modelClient: model.client,
+      signal: new AbortController().signal, toolContext: { sessionId: session_id } })
+    expect(model.requests()).toBe(1)
+  }
+})
+
 it.each(['finished','failed','interrupted'] as const)('yields to a queued %s callback, then consumes it once in a fresh model turn', async terminal => {
   const {task,execution} = await f.create()
   const {ChatRunSocket} = await import('../../packages/server/src/modules/studio/sockets/chat-run')
@@ -374,4 +413,42 @@ it('keeps waiting acknowledgements out of completion notices and App push envelo
   const completed={...payload,run_id:'result',output:'已完成核查，结果如下。',stop_reason:'stop'}
   expect(foregroundNotification('run.completed',completed)).toMatchObject({kind:'completion'})
   expect(appEventEnvelope({...event,id:'result',payload:completed})).toMatchObject({display:{content:completed.output}})
+})
+
+it('can read a manual task and continue it from a new main-chat turn without replaying its result', async () => {
+  const { createManualTask } = await import('../../packages/server/src/modules/studio/services/person/task-input')
+  const { task } = await createManualTask(1, { session_id: 'person-main-1', agent_id: 'reviewer',
+    input: [{ type: 'text', text: '写入 42' }], idempotency_key: randomUUID() })
+  await f.run(task.id)
+  const previous = f.store.getPersonExecution(1, task.execution_id!)
+  const turn = async (content: string, resume: boolean) => {
+    const model = scripted((step, request) => {
+      if (step === 1) return { content: '', toolCalls: [call('bot_tasks_query', { task_id: task.id })] }
+      if (step === 2) {
+        const data = JSON.parse(String(request.messages.findLast(m => m.role === 'tool')?.content))
+        expect(data.task.allowed_actions).toContain('continue')
+        expect(data.latest_record.manual_input).toBe('写入 42')
+        if (resume) return { content: '', toolCalls: [call('bot_task_control', { action: 'continue', task_ref: data.task.task_ref, message: content })] }
+      }
+      return { content: 'ok', finishReason: 'stop' }
+    })
+    const agent = await chat.createPersonChatAgent(1,task.session_id)
+    const messages = [{ role:'user' as const, content }]
+    const result = await agent.run({messages, memoryInput: {messages}, modelClient:model.client,
+      signal:new AbortController().signal, toolContext:{sessionId:task.session_id}})
+    expect(result.steps.filter(step => step.type === 'tool').every(step => step.result.ok)).toBe(true)
+  }
+  await turn('上次写了什么？', false)
+  expect(f.get(task.id)).toMatchObject({manual_control:1,execution_id:previous.id})
+  expect(f.execute).toHaveBeenCalledOnce()
+  expect(f.runtime.deliver).not.toHaveBeenCalled()
+  await turn('请继续写入说明', true)
+  const next = f.store.getPersonExecution(1,f.get(task.id).execution_id!)
+  expect(next.id).not.toBe(previous.id)
+  expect(next.session_id).toBe(previous.session_id)
+  expect(f.get(task.id).manual_control).toBe(0)
+  await f.run(task.id)
+  await f.runner.tickPersonWork()
+  expect(f.runtime.deliver).toHaveBeenCalledOnce()
+  expect(f.runtime.deliver).toHaveBeenCalledWith(expect.objectContaining({executionId:next.id}))
 })

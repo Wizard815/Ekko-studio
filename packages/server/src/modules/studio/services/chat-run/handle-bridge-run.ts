@@ -728,6 +728,10 @@ async function handleBridgeRunImpl(
     })
   }
 
+  // All paths below settle the notification here, including missing origin context.
+  if (data.background_claim_id && state.startingBackgroundClaimId === data.background_claim_id) {
+    state.startingBackgroundClaimId = undefined
+  }
   if (data.background_delegation_id && !callbackContext) {
     const error = `Background callback ${data.background_delegation_id} cannot continue because its origin context is unavailable.`
     bridgeLogger.error({ sessionId: session_id, delegationId: data.background_delegation_id }, error)
@@ -881,6 +885,7 @@ async function handleBridgeRunImpl(
     )
     if (sessionMap.get(session_id) !== state || state.activeRunMarker !== runMarker) return
     state.runId = started.run_id
+    state.bridgeBoundaryRunId = started.boundary_supported === true ? started.run_id : undefined
     if (data.background_delegation_id && data.background_claim_id) {
       await bridge.completeBackgroundNotification(
         session_id,
