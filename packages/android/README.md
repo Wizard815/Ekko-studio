@@ -47,11 +47,11 @@ phone. The intent contract both ways is in [docs/omi.md](../../docs/omi.md).
   (speech-to-text) answer. Termux needs `allow-external-apps = true`; the panel
   shows the steps when it is missing.
 
-- **Ithaca:** the same panel has **Open Ithaca (terminal agent)**. It
-  opens [Ithaca](../../docs/ithaca.md#on-a-phone-termux) in a Termux
+- **ekko-cli:** the same panel has **Open ekko-cli (terminal agent)**. It
+  opens [ekko-cli](https://github.com/Wizard815/Ekko-CLI/blob/main/docs/ekko-cli.md#on-a-phone-termux) in a Termux
   session on screen, after you confirm, so you get a real terminal with the
   agent in it. With the phone AI running it uses the phone's own model. It must
-  be installed in Termux first (`packages/studio-cli/termux/install.sh`); the
+  be installed in Termux first (`termux/install.sh` in the [Ekko-CLI repo](https://github.com/Wizard815/Ekko-CLI)); the
   button says so when it is missing.
 
 - **Home screen widgets:** widgets you make in Studio (Settings → Android app →

@@ -7,13 +7,13 @@ import org.junit.Test
 class StudioCliTest {
     @Test
     fun opensStudioCliInAVisibleTermuxSessionAtHome() {
-        assertEquals("command -v ithaca >/dev/null && exec ithaca; exec studio-cli", StudioCli.OPEN.script)
+        assertEquals("for c in ekko-cli ithaca; do command -v $c >/dev/null && exec $c; done; exec studio-cli", StudioCli.OPEN.script)
         assertEquals(Termux.HOME, StudioCli.OPEN.workdir)
         // On screen: the person types in it, so it must not run in the background.
         assertEquals(false, StudioCli.OPEN.background)
         val extras = Termux.extras(StudioCli.OPEN)
         assertEquals(Termux.BASH, extras[Termux.EXTRA_PATH])
-        assertArrayEquals(arrayOf("-c", "command -v ithaca >/dev/null && exec ithaca; exec studio-cli"), extras[Termux.EXTRA_ARGUMENTS] as Array<*>)
+        assertArrayEquals(arrayOf("-c", "for c in ekko-cli ithaca; do command -v $c >/dev/null && exec $c; done; exec studio-cli"), extras[Termux.EXTRA_ARGUMENTS] as Array<*>)
         assertEquals(false, extras[Termux.EXTRA_BACKGROUND])
     }
 
@@ -23,7 +23,7 @@ class StudioCliTest {
         // Leaving the chat with Ctrl-C is not a failure to report.
         assertEquals(StudioCli.Outcome.Done, StudioCli.outcome(mapOf("exitCode" to 130, "stderr" to "interrupt")))
         assertEquals(StudioCli.Outcome.Done, StudioCli.outcome(emptyMap()))
-        assertEquals(StudioCli.Outcome.NotInstalled, StudioCli.outcome(mapOf("exitCode" to 127, "stderr" to "bash: ithaca: command not found")))
+        assertEquals(StudioCli.Outcome.NotInstalled, StudioCli.outcome(mapOf("exitCode" to 127, "stderr" to "bash: ekko-cli: command not found")))
         assertEquals(
             StudioCli.Outcome.TermuxNotSetUp,
             StudioCli.outcome(mapOf("error" to "RUN_COMMAND requires allow-external-apps property to be set to true")),

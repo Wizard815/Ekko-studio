@@ -570,7 +570,7 @@ class MainActivity : AppCompatActivity() {
         toast(getString(R.string.omi_missing))
     }
 
-    /** Ithaca in a Termux session on screen (confirmed like any Termux command). */
+    /** ekko-cli in a Termux session on screen (confirmed like any Termux command). */
     private fun openStudioCli() {
         if (!Termux.isInstalled(this)) {
             showTermuxHelp()

@@ -67,8 +67,8 @@ Project coordinators and threads are Studio chats, so they use the same tool:
   when any are saved. Agents on a remote machine are not Studio chats, so chats can't
   message them.
 
-- **Ithaca on another machine** can ask a chat here: it sends `from: "client:<name>"`
-  instead of a chat id ([ithaca.md](ithaca.md#hermes-studios-chats-the-studio-link)).
+- **ekko-cli on another machine** can ask a chat here: it sends `from: "client:<name>"`
+  instead of a chat id ([the ekko-cli guide](https://github.com/Wizard815/Ekko-CLI/blob/main/docs/ekko-cli.md#ekko-studios-chats-the-studio-link)).
   The chat is told the message comes from an agent outside Studio. An outside sender
   can `list`, `read` and `ask`; it can't `send` (there is no chat to bring the reply
   back to) and can't ask a Terminal thread. It reaches only chats of the account its
