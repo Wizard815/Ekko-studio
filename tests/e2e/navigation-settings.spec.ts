@@ -3,6 +3,7 @@ import { resolve } from 'node:path'
 import { defaultNavigationSettings } from '../../packages/shared/navigation-settings'
 
 async function setup(page: Page) {
+  await page.addInitScript(() => { (window as any).__APP_VERSION__ = 'fixture' })
   const errors: string[] = []
   page.on('pageerror', error => errors.push(error.message))
   const selections = new Map<number, string[]>()
@@ -14,7 +15,7 @@ async function setup(page: Page) {
     wrap('settings-only', { views: [{ id: 'settings', title: '仅设置入口', slot: 'settings' }], navigation: { settings: [{ viewId: 'settings', icon: 'settings' }] } }),
     { ...wrap('disabled', { views: [{ id: 'home', title: '已停用入口', slot: 'page' }], navigation: { main: [{ viewId: 'home', icon: 'grid' }] } }), status: 'disabled' },
   ]
-  await page.route(url => url.pathname.startsWith('/api/'), async route => {
+  await page.route(url => url.hostname === '127.0.0.1' && url.pathname.startsWith('/api/'), async route => {
     const path = new URL(route.request().url()).pathname
     const authorization = route.request().headers().authorization || ''
     const payload = authorization.split('.')[1]
@@ -46,6 +47,33 @@ async function openSettings(page: Page) {
   await expect(page.locator('.navigation-settings-modal')).toBeVisible()
   await expect(page.locator('.navigation-settings-footer')).toContainText('所有更改已保存')
 }
+
+// Fork: EkkoCloud sign-in is off (packages/shared/fork-choices.ts, docs/upstream-merges.md).
+test('offers no EkkoCloud sign-in in the account menu and never calls it', async ({ page, context }) => {
+  const calls: string[] = []
+  await context.route(/^https:\/\/(?:[^/]+\.)?ekkostudio\.xyz\//, route => {
+    calls.push(route.request().url())
+    return route.abort()
+  })
+  // A key left by a stock Studio in this browser must not bring the account back.
+  await page.addInitScript(() => localStorage.setItem('ekko_website_display_v1', 'a'.repeat(64)))
+  const fixture = await setup(page)
+  await page.locator('.page-sidebar-account-btn').click()
+  await expect(page.locator('.local-account-row')).toContainText('Ekko')
+  await expect(page.locator('.website-row')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: /EkkoCloud/ })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '远程控制' })).toHaveCount(0)
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  // The fixture signs back in locally on reload; signing out still clears this browser.
+  await page.evaluate(() => localStorage.setItem('plugin_fixture_account', JSON.stringify({ sub: '1', role: 'super_admin' })))
+  await Promise.all([
+    page.waitForEvent('load'),
+    page.getByRole('button', { name: '退出登录', exact: true }).click(),
+  ])
+  expect(await page.evaluate(() => localStorage.getItem('plugin_fixture_account'))).toBeNull()
+  expect(calls).toEqual([])
+  expect(fixture.errors).toEqual([])
+})
 
 const selectedRows = (page: Page) => page.locator('.navigation-settings-added > li[data-navigation-id]')
 const displayedOrder = (page: Page) => selectedRows(page).evaluateAll(rows => rows.map(row => row.getAttribute('data-navigation-id')))

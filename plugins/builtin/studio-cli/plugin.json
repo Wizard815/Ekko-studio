@@ -1,9 +1,9 @@
 {
   "id": "studio-cli",
-  "name": "Ithaca agent",
-  "version": "1.0.1",
+  "name": "ekko-cli agent",
+  "version": "1.1.0",
   "apiVersion": 1,
-  "description": "Ithaca, the bash-first terminal agent, as an agent you can pick for a chat. It runs the real ithaca program on the Studio machine: its tools, its permission wall, its saved chats. Approvals show up in the chat. Needs the ithaca program (STUDIO_CLI_BIN, or on the PATH).",
+  "description": "ekko-cli, the bash-first terminal agent, as an agent you can pick for a chat. It runs the real ekko-cli program on the Studio machine: its tools, its permission wall, its saved chats. Approvals show up in the chat. Needs the ekko-cli program (STUDIO_CLI_BIN, or on the PATH).",
   "server": "server.mjs",
   "permissions": ["agents", "api.read"],
   "configSchema": {
@@ -11,19 +11,19 @@
     "properties": {
       "ownSetup": {
         "type": "boolean",
-        "title": "Offer \"Ithaca's own setup\" (its config, models and house add-ons on this machine) to super admins",
+        "title": "Offer \"ekko-cli's own setup\" (its config, models and house add-ons on this machine) to super admins",
         "default": false
       },
       "binary": {
         "type": "string",
-        "title": "Path of the ithaca program (empty: STUDIO_CLI_BIN, else the PATH)",
+        "title": "Path of the ekko-cli program (empty: STUDIO_CLI_BIN, else the PATH)",
         "default": ""
       }
     },
     "additionalProperties": false
   },
-  "keywords": ["ithaca", "agent", "bash", "homelab"],
+  "keywords": ["ekko-cli", "agent", "bash", "homelab"],
   "author": { "name": "Wizard815", "url": "https://github.com/Wizard815" },
-  "repository": "https://github.com/Wizard815/hermes-studio",
-  "documentation": "https://github.com/Wizard815/hermes-studio/blob/main/docs/ithaca.md"
+  "repository": "https://github.com/Wizard815/Ekko-studio",
+  "documentation": "https://github.com/Wizard815/Ekko-studio/blob/main/docs/ekko-cli.md"
 }

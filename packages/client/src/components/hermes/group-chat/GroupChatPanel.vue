@@ -54,6 +54,7 @@ import ProfileAvatar from '@/components/hermes/profiles/ProfileAvatar.vue'
 import PageSidebarNav from '@/components/layout/PageSidebarNav.vue'
 import PageSidebarFooter from "@/components/layout/PageSidebarFooter.vue";
 import { copyToClipboard } from '@/utils/clipboard'
+import { readDroppedFiles } from '@/utils/dropped-files'
 import type { Attachment } from '@/stores/hermes/chat'
 import type {
     GroupAgentPreset,
@@ -373,12 +374,12 @@ const pendingAgentPreset = computed(() =>
 )
 
 const agentReasoningEffortOptions = computed(() => reasoningOptions([
-    { label: t('chat.reasoningEffort.options.none'), value: '' },
+    { label: t('chat.reasoningEffort.emptyLabel'), value: '' },
     ...modelReasoningEfforts(
       getAgentModelGroups(selectedProfile.value || ''),
       selectedAgentProvider.value,
       selectedAgentModel.value,
-    ).map(value => ({ label: t(`chat.reasoningEffort.options.${value}`), value })),
+    ).map(value => ({ label: value, value })),
 ]))
 const agentReasoningEffortValue = computed({
   get: () => reasoningValue(selectedAgentReasoningEffort.value, agentReasoningEffortOptions.value),
@@ -1015,10 +1016,12 @@ function handleChatDrop(event: DragEvent) {
     if (props.standalone) return
     if (!hasRoom.value || !hasDraggedFiles(event)) return
     event.preventDefault()
-    const files = Array.from(event.dataTransfer?.files || [])
+    const { files, folders } = readDroppedFiles(event.dataTransfer)
     const target = event.target instanceof Element ? event.target : null
     resetChatDropState()
-    if (!files.length || target?.closest('.chat-input-area')) return
+    if (target?.closest('.chat-input-area .input-wrapper')) return
+    if (folders.length) message.warning(t('chat.foldersNotAttachable', { names: folders.join(', ') }))
+    if (!files.length) return
     groupChatInputRef.value?.addFiles?.(files)
 }
 
@@ -4373,8 +4376,10 @@ export default defineComponent({ components: { CreateRoomForm } })
 }
 
 .group-workspace-panel {
-    position: relative;
-    flex: 0 0 auto;
+    position: absolute;
+    inset-block: 0;
+    inset-inline-end: 0;
+    z-index: 85;
     min-width: 320px;
     max-width: 100%;
     min-height: 0;
@@ -4382,26 +4387,27 @@ export default defineComponent({ components: { CreateRoomForm } })
     display: flex;
     background: var(--theme-card-bg, $bg-card);
     border-inline-start: var(--border-width, 1px) solid $border-color;
+    box-shadow: var(--overlay-shadow);
 }
 
 .tool-panel-enter-active,
 .tool-panel-leave-active {
-    overflow: hidden;
     pointer-events: none;
-    will-change: width, min-width, opacity;
+    will-change: transform, opacity;
     transition:
-        width 0.25s cubic-bezier(0.4, 0, 0.2, 1),
-        min-width 0.25s cubic-bezier(0.4, 0, 0.2, 1),
-        opacity 0.16s ease,
-        border-color 0.16s ease;
+        transform 0.25s cubic-bezier(0.4, 0, 0.2, 1),
+        opacity 0.16s ease;
 }
 
 .tool-panel-enter-from,
 .tool-panel-leave-to {
-    width: 0 !important;
-    min-width: 0;
+    transform: translateX(100%);
     opacity: 0;
-    border-inline-start-color: transparent;
+}
+
+.tool-panel-enter-from:dir(rtl),
+.tool-panel-leave-to:dir(rtl) {
+    transform: translateX(-100%);
 }
 
 .group-workspace-resize-handle {
@@ -4560,34 +4566,16 @@ export default defineComponent({ components: { CreateRoomForm } })
 
 @media (max-width: $breakpoint-mobile) {
     .group-workspace-panel {
-        position: absolute;
         inset: 0;
-        z-index: 70;
+        z-index: 85;
         width: 100% !important;
         min-width: 0;
         border-inline-start: none;
+        box-shadow: none;
     }
 
     .group-workspace-resize-handle {
         display: none;
-    }
-
-    .tool-panel-enter-active,
-    .tool-panel-leave-active {
-        transition:
-            transform 0.25s cubic-bezier(0.4, 0, 0.2, 1),
-            opacity 0.16s ease;
-    }
-
-    .tool-panel-enter-from,
-    .tool-panel-leave-to {
-        width: 100% !important;
-        transform: translateX(100%);
-    }
-
-    .tool-panel-enter-from:dir(rtl),
-    .tool-panel-leave-to:dir(rtl) {
-        transform: translateX(-100%);
     }
 }
 

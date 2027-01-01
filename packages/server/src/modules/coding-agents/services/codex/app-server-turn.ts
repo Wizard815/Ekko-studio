@@ -1,5 +1,7 @@
+import { randomUUID } from 'node:crypto'
 import type { ChildProcess } from 'node:child_process'
 import { StringDecoder } from 'node:string_decoder'
+import type { SendSteering, SteeringOutcome } from '../../../studio/contracts/runs/session'
 import type { AgentApprovalChoice, AgentApprovalRequest } from '../runtime/run-manager'
 
 /**
@@ -17,9 +19,14 @@ export interface CodexAppServerTurnInput {
 }
 
 export interface CodexAppServerTurnHandlers {
+  /** Everything Codex reports about this thread; `turn/completed` only for this turn. */
   notify(method: string, params: any): void
   ask(request: AgentApprovalRequest): Promise<AgentApprovalChoice>
+  /** The turn can take a queued message; returns how to withdraw the offer. */
+  onSteering?(send: SendSteering): () => void
 }
+
+const TOOL_ITEMS = new Set(['commandExecution', 'fileChange', 'mcpToolCall', 'dynamicToolCall', 'webSearch', 'collabAgentToolCall', 'imageGeneration'])
 
 /** Codex asks for anything it does not know to be safe; commands run with the agent's usual access. */
 const APPROVAL_POLICY = 'untrusted'
@@ -82,6 +89,14 @@ export class CodexAppServerTurn {
   private sequence = 0
   private pending = new Map<number, { resolve(value: any): void; reject(error: Error): void }>()
   private threadId = ''
+  private turnId = ''
+  private ended = false
+  /** Tools still running and questions still open: a steered message waits for both. */
+  private activeTools = new Set<string>()
+  private openQuestions = 0
+  private waiting?: { text: string; settle(outcome: SteeringOutcome): void }
+  private sent?: { clientId: string; accepted: boolean; recorded: boolean; settle(outcome: SteeringOutcome): void }
+  private releaseSteering?: () => void
   /** Files each file-change item touches (its approval request carries only the item id). */
   private itemPaths = new Map<string, string[]>()
   private done?: { resolve(): void; reject(error: Error): void }
@@ -100,18 +115,80 @@ export class CodexAppServerTurn {
   }
 
   private write(message: any) {
-    this.child.stdin?.write(`${JSON.stringify(message)}\n`)
+    if (this.child.stdin?.writable) this.child.stdin.write(`${JSON.stringify(message)}\n`)
   }
 
-  private request(method: string, params: any): Promise<any> {
+  // Callbacks, not promises: Codex may send an answer and the notifications that
+  // follow it in one chunk, and each must be read in the state the last one left.
+  private request(method: string, params: any, resolve: (result: any) => void, reject: (error: Error) => void) {
     const id = ++this.sequence
-    return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject })
-      this.write({ id, method, params })
-    })
+    this.pending.set(id, { resolve, reject })
+    this.write({ id, method, params })
+  }
+
+  /** Ask in Studio, then answer Codex. A question nobody can answer is a no. */
+  private question(id: number | string, request: AgentApprovalRequest, answer: (choice: AgentApprovalChoice) => any) {
+    this.openQuestions += 1
+    const reply = (choice: AgentApprovalChoice) => {
+      this.openQuestions -= 1
+      this.write({ id, result: answer(choice) })
+      this.dispatchSteering()
+    }
+    void this.handlers.ask(request).then(reply, () => reply('deny'))
+  }
+
+  /**
+   * A queued message goes into the running turn (`turn/steer`) once no tool runs and
+   * no question is open, so it can never stand in for an answer to Studio's card.
+   */
+  private steer: SendSteering = (text, settle) => {
+    if (this.ended || this.waiting || this.sent) return settle('rejected')
+    const entry = { text, settle }
+    this.waiting = entry
+    this.dispatchSteering()
+    return () => {
+      if (this.waiting !== entry) return false
+      this.waiting = undefined
+      return true
+    }
+  }
+
+  private dispatchSteering() {
+    if (!this.waiting || this.ended || this.activeTools.size || this.openQuestions) return
+    const { text, settle } = this.waiting
+    this.waiting = undefined
+    if (!this.child.stdin?.writable || this.child.stdin.writableEnded) return settle('rejected')
+    const sent: NonNullable<CodexAppServerTurn['sent']> = { clientId: randomUUID(), accepted: false, recorded: false, settle }
+    this.sent = sent
+    this.request('turn/steer', {
+      threadId: this.threadId, expectedTurnId: this.turnId, clientUserMessageId: sent.clientId,
+      input: [{ type: 'text', text, text_elements: [] }],
+    }, result => {
+      if (result?.turnId !== this.turnId) return this.settleSteering(sent, 'unknown')
+      sent.accepted = true
+      if (sent.recorded) this.settleSteering(sent, 'injected')
+    }, () => this.settleSteering(sent, this.ended ? 'unknown' : 'rejected'))
+  }
+
+  private settleSteering(sent: NonNullable<CodexAppServerTurn['sent']>, outcome: SteeringOutcome) {
+    if (this.sent !== sent) return
+    this.sent = undefined
+    sent.settle(outcome)
+  }
+
+  private endSteering() {
+    if (this.ended) return
+    this.ended = true
+    const waiting = this.waiting
+    this.waiting = undefined
+    waiting?.settle('rejected')
+    if (this.sent) this.settleSteering(this.sent, 'unknown')
+    this.releaseSteering?.()
+    this.releaseSteering = undefined
   }
 
   private fail(error: Error) {
+    this.endSteering()
     for (const pending of this.pending.values()) pending.reject(error)
     this.pending.clear()
     this.done?.reject(error)
@@ -125,15 +202,12 @@ export class CodexAppServerTurn {
     if (message.method && message.id !== undefined) {
       if (APPROVAL_METHODS.has(message.method)) {
         const { id, method, params } = message
-        void this.handlers.ask(codexApprovalRequest(method, params, this.itemPaths.get(String(params?.itemId || '')) || []))
-          .then(choice => this.write({ id, result: codexApprovalResponse(method, choice) }))
-          .catch(() => this.write({ id, result: codexApprovalResponse(method, 'deny') }))
+        this.question(id, codexApprovalRequest(method, params, this.itemPaths.get(String(params?.itemId || '')) || []),
+          choice => codexApprovalResponse(method, choice))
       } else if (message.method === 'mcpServer/elicitation/request' && isCodexToolApproval(message.params)) {
         // Codex asks before an MCP tool call (Studio's own tools included).
         const { id, params } = message
-        void this.handlers.ask(codexToolApprovalRequest(params))
-          .then(choice => this.write({ id, result: codexToolApprovalResponse(choice) }))
-          .catch(() => this.write({ id, result: codexToolApprovalResponse('deny') }))
+        this.question(id, codexToolApprovalRequest(params), codexToolApprovalResponse)
       } else if (message.method === 'mcpServer/elicitation/request') {
         // Other MCP questions (forms, links) have no place in Studio yet.
         this.write({ id: message.id, result: { action: 'decline' } })
@@ -143,15 +217,33 @@ export class CodexAppServerTurn {
       return
     }
     if (message.method) {
-      const item = message.params?.item
+      const params = message.params || {}
+      const item = params.item
+      // Another thread's events (a sub-agent's) are not this chat's reply.
+      if (this.threadId && params.threadId && params.threadId !== this.threadId) return
       if (item?.id && Array.isArray(item.changes)) {
         this.itemPaths.set(String(item.id), item.changes.map((change: any) => String(change?.path || '')).filter(Boolean))
       }
-      this.handlers.notify(message.method, message.params || {})
-      if (message.method === 'turn/completed' && (!this.threadId || message.params?.threadId === this.threadId)) {
+      if (message.method === 'turn/started' && !this.turnId) this.turnId = String(params.turn?.id || '')
+      const thisTurn = !params.turnId || !this.turnId || params.turnId === this.turnId
+      if (item?.id && thisTurn && TOOL_ITEMS.has(item.type)) {
+        if (message.method === 'item/started') this.activeTools.add(String(item.id))
+        if (message.method === 'item/completed') this.activeTools.delete(String(item.id))
+      }
+      // Codex accepted a steered message when it is on the thread, not when it answered the request.
+      if (message.method === 'item/completed' && item?.type === 'userMessage' && this.sent && item.clientId === this.sent.clientId) {
+        this.sent.recorded = true
+        if (this.sent.accepted) this.settleSteering(this.sent, 'injected')
+        return
+      }
+      const completed = message.method === 'turn/completed'
+      if (completed && this.turnId && params.turn?.id && params.turn.id !== this.turnId) return
+      if (completed) this.endSteering()
+      this.handlers.notify(message.method, params)
+      if (completed) {
         this.done?.resolve()
         this.done = undefined
-      }
+      } else this.dispatchSteering()
       return
     }
     const pending = this.pending.get(message.id)
@@ -161,19 +253,28 @@ export class CodexAppServerTurn {
     else pending.resolve(message.result)
   }
 
-  /** Run the turn; resolves when Codex reports it completed. */
-  async run(input: CodexAppServerTurnInput): Promise<void> {
-    await this.request('initialize', { clientInfo: { name: 'hermes-studio', version: '1' } })
-    this.write({ method: 'initialized' })
-    const common = { cwd: input.cwd, approvalPolicy: APPROVAL_POLICY, sandbox: SANDBOX, ...(input.developerInstructions ? { developerInstructions: input.developerInstructions } : {}) }
-    const opened = input.threadId
-      ? await this.request('thread/resume', { ...common, threadId: input.threadId })
-      : await this.request('thread/start', common)
-    this.threadId = String(opened?.thread?.id || input.threadId || '')
-    if (!this.threadId) throw new Error('Codex app-server did not open a thread')
-    this.handlers.notify('thread/started', { threadId: this.threadId })
-    const finished = new Promise<void>((resolve, reject) => { this.done = { resolve, reject } })
-    await this.request('turn/start', { threadId: this.threadId, input: [{ type: 'text', text: input.text }, ...(input.images || []).map(path => ({ type: 'localImage', path }))], approvalPolicy: APPROVAL_POLICY })
-    await finished
+  /** Run the turn; resolves when Codex reports it completed (whatever its status). */
+  run(input: CodexAppServerTurnInput): Promise<void> {
+    return new Promise((resolve, reject) => {
+      this.done = { resolve, reject }
+      const fail = (error: Error) => this.fail(error)
+      const common = { cwd: input.cwd, approvalPolicy: APPROVAL_POLICY, sandbox: SANDBOX, ...(input.developerInstructions ? { developerInstructions: input.developerInstructions } : {}) }
+      const start = () => this.request('turn/start', {
+        threadId: this.threadId, approvalPolicy: APPROVAL_POLICY,
+        input: [{ type: 'text', text: input.text }, ...(input.images || []).map(path => ({ type: 'localImage', path }))],
+      }, started => {
+        this.turnId ||= String(started?.turn?.id || '')
+        if (this.turnId && !this.ended) this.releaseSteering = this.handlers.onSteering?.(this.steer)
+      }, fail)
+      this.request('initialize', { clientInfo: { name: 'hermes-studio', version: '1' } }, () => {
+        this.write({ method: 'initialized' })
+        this.request(input.threadId ? 'thread/resume' : 'thread/start', input.threadId ? { ...common, threadId: input.threadId } : common, opened => {
+          this.threadId = String(opened?.thread?.id || input.threadId || '')
+          if (!this.threadId) return fail(new Error('Codex app-server did not open a thread'))
+          this.handlers.notify('thread/started', { threadId: this.threadId })
+          start()
+        }, fail)
+      }, fail)
+    })
   }
 }

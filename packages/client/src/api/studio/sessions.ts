@@ -1,9 +1,12 @@
+import type { ArchiveResult, ArchiveTarget } from '../../../../shared/session-archive'
 import { request, getApiKey, getBaseUrlValue } from '../client'
 import type { ProviderApiMode } from './provider-api-mode'
 import type { AgentPermissionMode } from './agents'
 import { fetchAuthenticatedBlob, saveBlob } from './binary-content'
 
 export interface SessionSummary {
+  project_id?: string | null
+  project_name?: string | null
   history_cleared_at?: number
   id: string
   profile?: string | null
@@ -569,16 +572,28 @@ export async function batchDeleteSessions(targets: Array<string | BatchDeleteSes
   }
 }
 
+export function requestSessionRename(id: string, title: string) {
+  return request<{ ok: boolean }>(`/api/studio/sessions/${id}/rename`, {
+    method: 'POST',
+    body: JSON.stringify({ title }),
+  })
+}
+
 export async function renameSession(id: string, title: string): Promise<boolean> {
   try {
-    await request(`/api/studio/sessions/${id}/rename`, {
-      method: 'POST',
-      body: JSON.stringify({ title }),
-    })
+    await requestSessionRename(id, title)
     return true
   } catch {
     return false
   }
+}
+
+export async function batchArchiveSessions(sessions: ArchiveTarget[]): Promise<ArchiveResult[]> {
+  const response = await request<{ results: ArchiveResult[] }>('/api/studio/sessions/batch-archive', {
+    method: 'POST',
+    body: JSON.stringify({ sessions }),
+  })
+  return response.results
 }
 
 export async function archiveSession(id: string): Promise<boolean> {

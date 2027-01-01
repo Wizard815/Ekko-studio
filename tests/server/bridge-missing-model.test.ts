@@ -38,7 +38,7 @@ beforeEach(async () => {
   source = join(fixture.home, 'legacy')
   await mkdir(source, { recursive: true })
   await writeFile(join(source, '.env'), 'ARGOS_KEY=test-key\nOTHER_KEY=test-key\n')
-  configureProviderSources({ profileDir: () => source, profiles: () => ['default'], environmentKeys: [], environmentMap: {} })
+  configureProviderSources({ profileDir: () => source, profiles: () => ({ names: ['default'] }), environmentKeys: [], environmentMap: {} })
   configureProviderProjection(async () => [{ provider: 'custom:argos', models: [chatModel] }])
   received = []
   backend = createServer(socket => {

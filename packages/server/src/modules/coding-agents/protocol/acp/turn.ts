@@ -1,3 +1,5 @@
+import { offerAcpSteering, type OfferSteering } from '../../../studio/contracts/agents/acp-steering'
+import type { SendSteering } from '../../../studio/contracts/runs/session'
 import type { ChildProcess } from 'node:child_process'
 import { StringDecoder } from 'node:string_decoder'
 import { readFileSync } from 'node:fs'
@@ -11,7 +13,7 @@ interface Pending {
   timer?: ReturnType<typeof setTimeout>
 }
 
-/** Standard ACP only: no DSH extensions or vendor-specific close requests. */
+/** ACP v1 with opt-in steering. No vendor-specific close requests. */
 export class NativeAcpTurn {
   private pending = new Map<number, Pending>()
   private sequence = 0
@@ -21,8 +23,11 @@ export class NativeAcpTurn {
   /** Tool calls the agent announced, by id (titles and inputs for permission questions). */
   private toolCalls = new Map<string, any>()
   private sessionId = ''
+  private activeTools = new Set<string>()
+  private waiting?: { dispatch(): void; reject(): void }
 
   constructor(private child: ChildProcess, private callbacks: {
+    offerSteering?: OfferSteering
     update(update: any): void
     session(id: string): void
     usage?(usage: unknown): void
@@ -88,10 +93,17 @@ export class NativeAcpTurn {
     if (message.method) {
       if (message.method === 'session/update' && message.params?.sessionId === this.sessionId) {
         const update = message.params.update
-        if ((update?.sessionUpdate === 'tool_call' || update?.sessionUpdate === 'tool_call_update') && update.toolCallId) {
-          this.toolCalls.set(String(update.toolCallId), { ...this.toolCalls.get(String(update.toolCallId)), ...update })
+        const id = update?.toolCallId
+        const isTool = id && (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update')
+        if (isTool) this.toolCalls.set(String(id), { ...this.toolCalls.get(String(id)), ...update })
+        if (isTool && (update.sessionUpdate === 'tool_call' || ['pending', 'in_progress'].includes(update.status))) {
+          this.activeTools.add(id)
         }
-        this.callbacks.update(message.params.update)
+        this.callbacks.update(update)
+        if (isTool && ['completed', 'failed'].includes(update.status)) {
+          this.activeTools.delete(id)
+          if (!this.activeTools.size) this.waiting?.dispatch()
+        }
       } else if (message.id !== undefined) {
         if (message.method === 'session/request_permission' && message.params?.sessionId === this.sessionId && this.callbacks.askPermission) {
           const id = message.id
@@ -131,7 +143,7 @@ export class NativeAcpTurn {
     if (!pending) return
     this.pending.delete(message.id)
     if (pending.timer) clearTimeout(pending.timer)
-    if (message.error) pending.reject(new Error(`ACP: ${message.error.message || 'request failed'}`))
+    if (message.error) pending.reject(Object.assign(new Error(`ACP: ${message.error.message || 'request failed'}`), { code: message.error.code }))
     else pending.resolve(message.result)
   }
 
@@ -180,14 +192,50 @@ export class NativeAcpTurn {
       type: 'image', mimeType: image.mediaType === 'image/jpg' ? 'image/jpeg' : image.mediaType || 'image/png',
       data: readFileSync(image.path).toString('base64'),
     })
-    const result = await this.request('session/prompt', { sessionId: this.sessionId, prompt }, 0)
+    const active = this.request('session/prompt', { sessionId: this.sessionId, prompt }, 0)
+    const offer = this.callbacks.offerSteering
+    const release = offerAcpSteering(initialized, this.sessionId,
+      (method, params) => this.request(method, params, 0), offer && (send => offer(this.afterTools(send))))
+    const result = await active.finally(() => {
+      this.rejectWaiting()
+      release?.()
+    })
     if (result?.usage) this.callbacks.usage?.(result.usage)
     this.child.stdin?.end()
     return String(result?.stopReason || 'unknown')
   }
 
+  // Copilot can move a command to the background when steered mid-call.
+  // Dispatch only after all active tools have reported their results.
+  private afterTools(send: SendSteering): SendSteering {
+    return (text, settle) => {
+      if (this.closed || this.waiting) return settle('rejected')
+      if (!this.activeTools.size) return send(text, settle)
+      const entry = {
+        dispatch: () => {
+          this.waiting = undefined
+          send(text, settle)
+        },
+        reject: () => settle('rejected'),
+      }
+      this.waiting = entry
+      return () => {
+        if (this.waiting !== entry) return false
+        this.waiting = undefined
+        return true
+      }
+    }
+  }
+
+  private rejectWaiting() {
+    const waiting = this.waiting
+    this.waiting = undefined
+    waiting?.reject()
+  }
+
   cancel() {
     if (this.closed) return
+    this.rejectWaiting()
     try { if (this.sessionId) this.write({ method: 'session/cancel', params: { sessionId: this.sessionId } }) } catch {}
   }
 

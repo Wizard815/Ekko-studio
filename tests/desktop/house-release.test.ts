@@ -6,7 +6,7 @@ import { needsHermesInstallStamp } from '../../packages/desktop/scripts/hermes-v
 it('updates only from the fork releases, never upstream Ekko', () => {
   const source = resolveDesktopUpdateSource({ name: 'hermes-studio' })
   expect(source).toEqual({ channel: 'stable', url: HOUSE_UPDATE_FEED, fallbackUrl: HOUSE_UPDATE_FEED })
-  expect(source.url).toBe('https://github.com/Wizard815/hermes-studio/releases/latest/download')
+  expect(source.url).toBe('https://github.com/Wizard815/Ekko-studio/releases/latest/download')
   expect(isUpstreamReleaseUrl(source.url)).toBe(false)
 })
 
@@ -18,9 +18,12 @@ it('knows the upstream Ekko addresses', () => {
 })
 
 it('keeps test feeds off both the fork and upstream production feeds', () => {
-  expect(() => validateTestUpdateUrl('https://github.com/Wizard815/hermes-studio/releases/latest/download'))
+  expect(() => validateTestUpdateUrl('https://github.com/Wizard815/Ekko-studio/releases/latest/download'))
     .toThrow('production update source')
   expect(() => validateTestUpdateUrl('https://download.ekkolearnai.com/latest')).toThrow('production update source')
+  // The repository was renamed; GitHub still forwards the old address.
+  expect(() => validateTestUpdateUrl('https://github.com/Wizard815/hermes-studio/releases/latest/download'))
+    .toThrow('production update source')
   expect(validateTestUpdateUrl('https://updates.example.test/feed')).toBe('https://updates.example.test/feed/')
 })
 

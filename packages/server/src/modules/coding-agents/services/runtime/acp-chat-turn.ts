@@ -4,6 +4,7 @@ import { requestAcpPermission } from '../../protocol/acp/permission'
 import { NativeAcpTurn } from '../../protocol/acp/turn'
 import { answerAcpPermission } from '../../protocol/acp/permission'
 import { launchAsks } from '../approvals'
+import { startAntigravitySteering } from '../antigravity/steering'
 import { acpMcpServers, applyNativeAcpUpdate } from '../../protocol/acp/events'
 import type { CodingAgentRunLaunch, ManagedCodingAgentRun } from './run-manager'
 import type { NativeTurnHost } from './turn-host'
@@ -24,9 +25,12 @@ export function startAcpChatTurn(definition: { name: string; acpArgs: readonly s
   const isAsk = run.launch.permissionMode === 'ask'
   const acpArgs = isAsk ? definition.acpArgs : (definition.acpFullAccessArgs || definition.acpArgs)
   if (definition.standaloneArgs && run.launch.promptFile) updateManagedPromptFileSync(run.launch.promptFile, systemPrompt)
+  const steering = run.antigravitySteering = startAntigravitySteering(run, host.offerSteering)
+  const env = { ...run.launch.env, ...steering?.env }
   const { child, text, session, finish, isFinished } = startNativeTurnProcess(run, input, systemPrompt, host, {
     name: definition.name, args: () => definition.standaloneArgs ? [...acpArgs] : [...(definition.baseArgs ?? run.launch.args), ...acpArgs],
-    ...(definition.standaloneArgs && run.launch.mode === 'scoped' ? { env: isolatedCodingAgentChildEnv(run.launch.env) } : {}),
+    env: definition.standaloneArgs && run.launch.mode === 'scoped' ? isolatedCodingAgentChildEnv(env) : { ...process.env, ...env },
+    cleanup: steering?.close,
     emptyPrompt: images.length ? 'Inspect the attached images.' : '',
   })
   let usage: unknown
@@ -34,7 +38,9 @@ export function startAcpChatTurn(definition: { name: string; acpArgs: readonly s
   // Some agents (Grok) end the turn as "cancelled" when a request is denied: that is the user's answer, not a failure.
   let denied = false
   connection = new NativeAcpTurn(child, {
-    session, usage: value => { usage = value }, permissionRequired: run.launch.approvalRequired,
+    session: id => { session(id); steering?.session(id) },
+    usage: value => { usage = value }, permissionRequired: run.launch.approvalRequired,
+    offerSteering: steering ? undefined : host.offerSteering,
     // Studio's own rules (ask / guarded, "for this chat", Trust) answer first; upstream's hook is the fallback.
     ...(host.askApproval && launchAsks(run.launch)
       ? { askPermission: (params: any) => answerAcpPermission(params, definition.name, async request => {
@@ -43,7 +49,12 @@ export function startAcpChatTurn(definition: { name: string; acpArgs: readonly s
           return choice
         }) }
       : isAsk ? { requestPermission: ({ toolCall, options }: { toolCall?: any; options: any[] }) => requestAcpPermission(definition.name, toolCall, options, host.requestApproval) } : {}),
-    update: update => { if (!run.exited && !run.stoppedByUser && !isFinished()) { host.touch(); applyNativeAcpUpdate(update, host) } },
+    update: update => {
+      if (run.exited || run.stoppedByUser || isFinished()) return
+      host.touch()
+      steering?.acp(update)
+      applyNativeAcpUpdate(update, host)
+    },
   })
   run.nativeAcpTurn = connection
   void connection.prompt({ cwd: run.launch.workspaceDir, text, images,
@@ -51,7 +62,8 @@ export function startAcpChatTurn(definition: { name: string; acpArgs: readonly s
     mcpServers: acpMcpServers(run.launch.nativeMcpServers || {}),
     model: run.launch.mode === 'global' ? run.launch.model : undefined,
     reasoningEffort: run.launch.mode === 'global' ? run.launch.reasoningEffort : undefined,
-  }).then(reason => finish(['end_turn', 'max_tokens'].includes(reason) || (reason === 'cancelled' && denied) ? undefined : `${definition.name} stopped: ${reason}`, usage))
+  }).finally(() => steering?.close())
+    .then(reason => finish(['end_turn', 'max_tokens'].includes(reason) || (reason === 'cancelled' && denied) ? undefined : `${definition.name} stopped: ${reason}`, usage))
     .catch(error => { finish(host.processError(error)); host.terminate(child) })
     .finally(() => {
       connection?.dispose()

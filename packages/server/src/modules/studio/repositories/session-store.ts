@@ -23,6 +23,7 @@ export interface HermesSessionRow {
   agent_mode: string
   agent_preset: string
   permission_mode?: string
+  project_id?: string | null
   bot_type: string
   agent_session_id: string
   agent_native_session_id: string
@@ -158,6 +159,7 @@ function mapStoredSessionRow(row: Record<string, unknown>): HermesSessionRow {
     agent_mode: String(row.agent_mode || ''),
     agent_preset: String(row.agent_preset || ''),
     permission_mode: String(row.permission_mode || ''),
+    project_id: row.project_id == null ? null : String(row.project_id),
     bot_type: String(row.bot_type || ''),
     agent_session_id: String(row.agent_session_id || ''),
     agent_native_session_id: String(row.agent_native_session_id || ''),
@@ -233,6 +235,7 @@ export function createSession(data: {
   agent_mode?: string
   agent_preset?: string
   permission_mode?: string
+  project_id?: string | null
   bot_type?: string
   agent_session_id?: string
   agent_native_session_id?: string
@@ -260,6 +263,7 @@ export function createSession(data: {
       agent_mode: data.agent_mode || '',
       agent_preset: data.agent_preset || '',
       permission_mode: data.permission_mode || '',
+      project_id: data.project_id ?? null,
       bot_type: data.bot_type || '',
       agent_session_id: data.agent_session_id || '', agent_native_session_id: data.agent_native_session_id || '',
       studio_user_id: studioUserId,
@@ -277,8 +281,8 @@ export function createSession(data: {
   }
   const db = getDb()!
   db.prepare(
-    `INSERT INTO ${SESSIONS_TABLE} (id, profile, source, agent, agent_mode, agent_preset, permission_mode, bot_type, agent_session_id, agent_native_session_id, user_id, studio_user_id, model, provider, api_mode, reasoning_effort, title, parent_session_id, started_at, last_active, workspace, category_id, push_enabled)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO ${SESSIONS_TABLE} (id, profile, source, agent, agent_mode, agent_preset, permission_mode, bot_type, project_id, agent_session_id, agent_native_session_id, user_id, studio_user_id, model, provider, api_mode, reasoning_effort, title, parent_session_id, started_at, last_active, workspace, category_id, push_enabled)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     data.id,
     data.profile || 'default',
@@ -288,6 +292,7 @@ export function createSession(data: {
     data.agent_preset || '',
     data.permission_mode || '',
     data.bot_type || '',
+    data.project_id ?? null,
     data.agent_session_id || '',
     data.agent_native_session_id || '',
     data.user_id == null ? null : String(data.user_id),
@@ -306,6 +311,34 @@ export function createSession(data: {
   )
   notifySessionListChanged({ type: 'created', sessionId: data.id })
   return getSession(data.id)!
+}
+
+// A remote transcript is a fresh local conversation. It must never inherit a
+// remote workspace, execution handle, permissions, or parent session.
+export interface TranscriptMessage {
+  role: 'user' | 'assistant'
+  content: string
+  timestamp: number
+}
+
+export function createSessionFromTranscript(data: { id: string; profile: string; user_id: number; title: string },
+  messages: TranscriptMessage[]) {
+  if (!isSqliteAvailable() || !messages.length) throw new Error('Cannot store transcript')
+  const db = getDb()!
+  db.exec('BEGIN')
+  try {
+    createSession({ ...data, source: 'builtin_agent', agent: 'ekko-agent', agent_mode: 'scoped' })
+    for (const { role, content, timestamp } of messages) {
+      addMessage({ session_id: data.id, role, content, timestamp: timestamp || undefined })
+    }
+    updateSession(data.id, { message_count: messages.length })
+    const session = getSession(data.id)!
+    db.exec('COMMIT')
+    return session
+  } catch (error) {
+    db.exec('ROLLBACK')
+    throw error
+  }
 }
 
 export function createBranchedSession(data: {

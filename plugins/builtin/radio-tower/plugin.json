@@ -26,6 +26,6 @@
   },
   "keywords": ["radio tower", "watcher", "homelab"],
   "author": { "name": "Wizard815", "url": "https://github.com/Wizard815" },
-  "repository": "https://github.com/Wizard815/hermes-studio",
-  "documentation": "https://github.com/Wizard815/hermes-studio/blob/main/docs/homelab-plugins.md"
+  "repository": "https://github.com/Wizard815/Ekko-studio",
+  "documentation": "https://github.com/Wizard815/Ekko-studio/blob/main/docs/homelab-plugins.md"
 }

@@ -1,25 +1,63 @@
-import { personMemories } from './memory'
+import { createPersonProject, listPersonProjects, renamePersonProject, selectedPersonProject } from '../../repositories/person-projects'
+import { deletePersonProjectMemory, personMemories } from './memory'
 import { readPersonSession, personChatBusy } from './chat-agent'
 import { personError, personRevision, personText } from '../../contracts/person'
-import { personSettings, savePersonSettings,
+import { personDb, personSettings, personTransaction, savePersonSettings,
   listPersonTasks, listPersonSchedules, personInteractions } from '../../repositories/person-store'
+import { personUpdated } from '../../repositories/person-updates'
 import { effectivePersonSettings, personModelSelection, personUser, validatePersonSelection, PERSON_REASONING_EFFORTS } from './catalog'
 import { validatePersonAgents } from './agents'
 import { isAbsolute } from 'node:path'
 import { normalizeDirectoryTarget, requireExistingWorkspaceDirectory } from '../workspace/directory'
-import { personHasPendingWork } from '../../repositories/person-history-store'
+import { deletePersonProjectHistory, personHasPendingWork } from '../../repositories/person-history-store'
 import { personConversationFlows } from './flow-conversation'
 import { personBackgroundTaskCount } from '../../repositories/person-presence-store'
+import { getChatRunServer } from '../../public/chat-run'
+import { logger } from '../../public/logging'
+
+export function addPersonProject(userId: number, name: unknown) {
+  personUser(userId)
+  const project = createPersonProject(userId, name)
+  personUpdated(userId)
+  return project
+}
+
+export function updatePersonProject(userId: number, projectId: unknown, name: unknown) {
+  personUser(userId)
+  const project = renamePersonProject(userId, projectId, name)
+  personUpdated(userId)
+  return project
+}
+
+export async function deletePersonProject(userId: number, projectId: unknown) {
+  personUser(userId)
+  const id = personText(projectId, 'project_id', 100)
+  const result = personTransaction(() => {
+    const db = personDb()
+    selectedPersonProject(userId, id)
+    const removed = deletePersonProjectHistory(userId, id, sessionId => personChatBusy(userId, sessionId))
+    db.prepare('DELETE FROM person_projects WHERE owner_user_id=? AND id=?').run(userId, id)
+    return removed
+  })
+  deletePersonProjectMemory(userId, id)
+  personUpdated(userId)
+  const server = getChatRunServer()
+  for (const sessionId of result.sessionIds) {
+    try { await server?.disposeSession?.(sessionId) }
+    catch (error) { logger.warn(error, '[person] failed to dispose deleted session %s', sessionId) }
+  }
+  return { deleted: true, id, deleted_session_ids: result.botIds, deleted_tasks: result.deletedTasks }
+}
 
 export async function personSnapshot(userId: number, sessionId = '', options: { includeFlows?: boolean } = {}) {
   personUser(userId)
   const session = sessionId ? await readPersonSession(userId, sessionId) : { ...await effectivePersonSettings(userId), session: null }
   const busy = personChatBusy(userId, sessionId || undefined)
-  return { ...session, tasks: sessionId ? listPersonTasks(userId, '', 0, { sessionId, limit: 100 }) : [],
+  return { ...session, projects: listPersonProjects(userId), tasks: sessionId ? listPersonTasks(userId, '', 0, { sessionId, limit: 100 }) : [],
     active_tasks: sessionId ? listPersonTasks(userId, '', 0, { sessionId, limit: 100, activeOnly: true }) : [],
-    active_agent_task_count: sessionId ? personBackgroundTaskCount(userId, sessionId) : 0, memories: await personMemories(userId),
+    active_agent_task_count: sessionId ? personBackgroundTaskCount(userId, sessionId) : 0, memories: await personMemories(userId, sessionId || undefined),
     ...(options.includeFlows === false ? {} : sessionId ? personConversationFlows(userId,sessionId) : { flows:[],active_flow_count:0,active_flows:[] }),
-    schedules: listPersonSchedules(userId), interactions: personInteractions(userId), busy,
+    schedules: listPersonSchedules(userId, '', session.session?.project_id ?? null), interactions: personInteractions(userId, session.session?.project_id ?? null), busy,
     history_revision: session.session?.history_revision ?? 0, can_clear: !!session.session && !busy && !personHasPendingWork(userId, sessionId) }
 }
 export async function configurePerson(userId: number, input: Record<string, unknown>) {
@@ -51,7 +89,7 @@ export async function configurePerson(userId: number, input: Record<string, unkn
   if (input.reasoning_effort && !effective.reasoning_efforts.includes(input.reasoning_effort as any)) throw personError('Model does not support this reasoning effort')
   settings.reasoningEffort = effective.settings.reasoningEffort
   if (input.timezone !== undefined) { settings.timezone = personText(input.timezone, 'timezone', 100); new Intl.DateTimeFormat('en-US', { timeZone: settings.timezone }) }
-  if (input.agents !== undefined) settings.agents = await validatePersonAgents(userId, input.agents)
+  if (input.agents !== undefined) settings.agents = await validatePersonAgents(userId, input.agents, old.settings.agents)
   if (input.default_agent_id !== undefined) {
     if (input.default_agent_id === null || input.default_agent_id === '') {
       settings.defaultAgentId = null

@@ -22,6 +22,18 @@ export function hermesGenerationSeconds(event: Record<string, unknown>): number 
   return generating >= MIN_GENERATION_SECONDS && (whole == null || generating <= whole + 1) ? generating : whole
 }
 
+/**
+ * Hermes reports every named custom provider as plain "custom". Only the
+ * identity the bridge read for this request can name it: providers may share an
+ * endpoint while using different credentials and prices.
+ */
+function resolveUsageProvider(event: Record<string, unknown>, selected?: string | null): string | null | undefined {
+  const reported = stringValue(event.provider)
+  const identity = stringValue(event.provider_identity)
+  if (reported === 'custom' && identity.startsWith('custom:')) return identity
+  return reported || selected
+}
+
 export function recordBridgeModelUsage(
   sessionId: string,
   bridgeRunId: string,
@@ -62,7 +74,7 @@ export function recordBridgeModelUsage(
     apiCalls: 1,
     usage: event.usage,
     model: stringValue(event.model) || modelContext.model,
-    provider: stringValue(event.provider) || modelContext.provider,
+    provider: resolveUsageProvider(event, modelContext.provider),
     baseUrl: stringValue(event.base_url) || undefined,
     profile,
     isEstimated: false,

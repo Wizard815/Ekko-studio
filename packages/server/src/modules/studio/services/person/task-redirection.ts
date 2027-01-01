@@ -1,5 +1,6 @@
 import type { PersonExecution, PersonTaskOrigin } from '../../contracts/person'
 import { personError, personRevision, personText } from '../../contracts/person'
+import { resumeForUserRequest } from './manual-control'
 import { personRequirements } from '../../contracts/person-flow'
 import type { ContentBlock } from '../../contracts/runs/session'
 import { enqueuePersonExecution, getPersonExecution, getPersonTask, pendingPersonInputs, personDb, personEvent, personOperation, personTransaction, replayPersonOperation } from '../../repositories/person-store'
@@ -50,6 +51,7 @@ export async function redirectPersonTask(userId: number, taskId: string, body: R
   const replay = replayPersonOperation<{ execution: PersonExecution }>(userId,key,request)
   if (replay !== undefined) return { task:getPersonTask(userId,taskId),execution:getPersonExecution(userId,replay.execution.id),pending:pendingPersonInputs(userId,taskId) }
   const result = personOperation(userId,key,request,() => {
+    origin?.turnSignal?.throwIfAborted()
     const task = getPersonTask(userId,taskId), requirements = personRequirements(task)
     requirePersonSession(userId,task.session_id)
     requirePersonWorkspace(task.workspace)
@@ -58,6 +60,7 @@ export async function redirectPersonTask(userId: number, taskId: string, body: R
       assertPersonStage(userId,origin.stage,origin.sessionId)
       if (stage?.stageId !== origin.stage.stageId) throw personError('This stage may only redirect its own subtasks',403)
     }
+    resumeForUserRequest(task, origin)
     assertPersonTaskActor(task,origin)
     if (task.revision !== personRevision(body.expected_revision) || body.expected_execution_id !== (task.execution_id || null)) throw personError('Task changed; query it again',409)
     if (task.status === 'closed') throw personError('Reopen the task before redirecting',409)

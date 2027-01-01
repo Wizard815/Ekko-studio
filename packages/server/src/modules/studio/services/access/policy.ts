@@ -17,6 +17,7 @@ const RULES: Rule[] = [
   // Account and appearance
   [ANY, '/api/auth/users/**', 'admin'],
   [ANY, '/api/auth/locked-ips', 'admin'],
+  [ANY, '/api/auth/private-network', 'admin'],
   [ANY, '/api/auth/**', 'open'],
   [R, '/api/access/me', 'open'],
   [ANY, '/api/theme/**', 'open'],
@@ -33,6 +34,8 @@ const RULES: Rule[] = [
   [R, '/api/studio/session-categories', 'open'],
   [W, '/api/studio/sessions/cleanup/**', 'admin'],
   ['POST', '/api/studio/sessions/batch-delete', 'chat.delete'],
+  // Checked chat by chat in the controller, like archiving one.
+  ['POST', '/api/studio/sessions/batch-archive', 'open'],
   [ANY, '/api/studio/sessions/:id/shares/**', 'chat.share'],
   ['POST', '/api/studio/session-shares/claim', 'open'],
   ['POST', '/api/studio/session-shares/check', 'open'],

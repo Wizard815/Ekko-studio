@@ -1,23 +1,21 @@
-import { replaceHermesApiKeyDomains } from '../modules/hermes/services/profiles/apikey-domain-replacement'
-import { getHermesBaseDir } from '../modules/hermes/services/profiles/profile'
+import { APIKEY_ENDPOINT_MOVE } from '../../../shared/fork-choices'
+import { replaceApiKeyDomains, replaceLegacyDomain, upgradeApiKeyEndpoints } from '../modules/studio/services/providers/apikey-domain-replacement'
+import { getHermesBaseDir, getProfileDir, listProfileNamesFromDisk } from '../modules/hermes/services/profiles/profile'
 import { runStartupTasks, type StartupTask } from '../modules/studio/services/startup-tasks'
 import { config } from '../modules/studio/public/config'
 import { listUsers } from '../modules/studio/public/users'
-import { withProviderAccount } from '../modules/studio/public/provider-account'
+import { providerAccountHome, withProviderAccount } from '../modules/studio/public/provider-account'
 import { migratePersistedPiRuntimeMcpConfigs, restorePersistedCodexProxyTargets, restorePersistedPiProxyTargets } from './coding-agents'
 
 /** Ordered, append-only list of one-time startup operations. See docs/harness/startup-tasks.md. */
 export function getStartupTasks(): StartupTask[] {
-  return [
+  const tasks: StartupTask[] = [
     {
       id: '2026-09-12-hermes-apikey-domain-v1',
       title: 'Replace apikey.fun domains with apikey.fan in Hermes configuration',
       scope: getHermesBaseDir(),
       async run() {
-        const result = await replaceHermesApiKeyDomains()
-        if (result.failedProfiles.length > 0) {
-          throw new Error('Some Hermes profiles could not be updated')
-        }
+        await replaceApiKeyDomains(listProfileNamesFromDisk().map(getProfileDir), replaceLegacyDomain)
       },
     },
     {
@@ -40,7 +38,20 @@ export function getStartupTasks(): StartupTask[] {
         })
       },
     },
+    {
+      id: '2026-12-21-apikey-endpoint-v2',
+      title: 'Update the APIKey endpoint in Studio accounts and Hermes profiles',
+      scope: getHermesBaseDir(),
+      async run() {
+        await upgradeApiKeyEndpoints(
+          listProfileNamesFromDisk().map(getProfileDir),
+          listUsers().map(user => providerAccountHome(user.id)),
+        )
+      },
+    },
   ]
+  // Fork: never rewrite saved Provider addresses. Left out, so it is not recorded as done either.
+  return APIKEY_ENDPOINT_MOVE ? tasks : tasks.filter(task => task.id !== '2026-12-21-apikey-endpoint-v2')
 }
 
 export function runRegisteredStartupTasks() {

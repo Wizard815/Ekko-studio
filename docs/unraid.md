@@ -27,7 +27,7 @@ and your Hermes fork together in one container, with one data folder.
 Build it on Unraid (about 30 minutes the first time, needs about 15 GB):
 
 ```bash
-git clone https://github.com/Wizard815/hermes-studio.git && cd hermes-studio
+git clone https://github.com/Wizard815/Ekko-studio.git && cd Ekko-studio
 scripts/build-unraid-image.sh          # makes hermes-studio:unraid
 ```
 

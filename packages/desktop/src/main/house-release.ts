@@ -7,7 +7,7 @@
 // (`runtime-<hermes commit>`), named in the packaged runtime-release.json.
 // .github/workflows/desktop-house.yml publishes both.
 
-export const HOUSE_RELEASE_REPO = 'Wizard815/hermes-studio'
+export const HOUSE_RELEASE_REPO = 'Wizard815/Ekko-studio'
 
 /** electron-updater generic feed: latest*.yml and installers of the latest desktop release. */
 export const HOUSE_UPDATE_FEED = `https://github.com/${HOUSE_RELEASE_REPO}/releases/latest/download`

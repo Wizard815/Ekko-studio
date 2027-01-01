@@ -37,7 +37,7 @@ Agents can search the list with the plugin's read-only `search` tool. There is n
 
 ## Gateway
 
-Ithaca on another machine can use this profile's MCP servers through
+ekko-cli on another machine can use this profile's MCP servers through
 Studio. Studio holds the keys and runs the commands; the laptop only gets the
 tools.
 
@@ -78,7 +78,7 @@ What goes wrong with the gateway:
   switched off with `enabled: false`, or is in another profile. Send
   `X-Hermes-Profile` to pick the profile; without it Studio uses the active one.
 
-Ithaca's side (which source comes first): [ithaca.md](ithaca.md#studios-mcp-servers-the-gateway).
+ekko-cli's side (which source comes first): [the ekko-cli guide](https://github.com/Wizard815/Ekko-CLI/blob/main/docs/ekko-cli.md#studios-mcp-servers-the-gateway).
 
 ## What goes wrong
 
