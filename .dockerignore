@@ -21,7 +21,6 @@
 !packages/ekko-agent/tsconfig.json
 !packages/ekko-agent/src/**
 !packages/ekko-agent/skills/**
-!packages/studio-cli/**
 !packages/skills/**
 !packages/ui-skills/**
 !packages/homelab-skills/**

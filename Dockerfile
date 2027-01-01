@@ -67,18 +67,21 @@ COPY . .
 RUN npm run build && npm prune --omit=dev && npm cache clean --force
 RUN npm run verify:sharp-runtime
 
-# Ithaca: the bash-first terminal agent (docs/ithaca.md), one static binary.
-FROM golang:1.24.7 AS ithaca
-WORKDIR /src
-COPY packages/studio-cli/ .
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/ithaca ./cmd/ithaca
+# ekko-cli: the bash-first terminal agent (docs/ekko-cli.md), one static binary.
+# It lives in its own repo under its own license. Move the pin to ship a newer one.
+FROM golang:1.24.7 AS ekko-cli
+ARG EKKO_CLI_REF=1deb475049109d5eca50ea860073b582f895e0ce
+RUN CGO_ENABLED=0 GOBIN=/out go install -trimpath -ldflags="-s -w" github.com/Wizard815/Ekko-CLI/cmd/ekko-cli@${EKKO_CLI_REF} \
+    && cp /go/pkg/mod/github.com/*/*@*/LICENSE /out/LICENSE \
+    && cp /go/pkg/mod/github.com/*/*@*/THIRD_PARTY.md /out/THIRD_PARTY.md
 
 FROM runtime
 WORKDIR /app
 COPY --from=build /app /app
-COPY --from=ithaca /out/ithaca /usr/local/bin/ithaca
-# The old name, for scripts and habits from before the rename.
-RUN ln -s ithaca /usr/local/bin/studio-cli
+COPY --from=ekko-cli /out/ekko-cli /usr/local/bin/ekko-cli
+COPY --from=ekko-cli /out/LICENSE /out/THIRD_PARTY.md /usr/local/share/doc/ekko-cli/
+# The old names, for scripts and habits from before the renames.
+RUN ln -s ekko-cli /usr/local/bin/ithaca && ln -s ekko-cli /usr/local/bin/studio-cli
 # studio-batch on PATH: several shell lookups in one tool call, for every agent (docs/bash-help.md).
 RUN chmod 755 /app/dist/homelab-skills/bash-batch/scripts/studio-batch \
     && ln -sf /app/dist/homelab-skills/bash-batch/scripts/studio-batch /usr/local/bin/studio-batch
