@@ -2,7 +2,7 @@ import { createApp, h } from 'vue'
 import { createPinia } from 'pinia'
 import { createRouter, createMemoryHistory } from 'vue-router'
 import { getThemeOverrides } from '@/styles/theme'
-import { darkTheme, NConfigProvider, NMessageProvider, NDialogProvider } from 'naive-ui'
+import { darkTheme, NConfigProvider, NMessageProvider, NDialogProvider, NNotificationProvider } from 'naive-ui'
 import ChatPanel from '@/components/hermes/chat/ChatPanel.vue'
 import { useChatStore, type Session } from '@/stores/hermes/chat'
 import { useProfilesStore } from '@/stores/hermes/profiles'
@@ -37,6 +37,6 @@ const router = createRouter({ history: createMemoryHistory(), routes: [
 await router.push('/session/review-session')
 const dark = window.matchMedia('(prefers-color-scheme: dark)').matches
 document.documentElement.classList.toggle('dark', dark)
-createApp({ render: () => h(NConfigProvider, { theme: dark ? darkTheme : null, themeOverrides: getThemeOverrides(dark) }, () => h(NMessageProvider, null, () =>
-  h(NDialogProvider, null, () => h('main', { style: 'display:flex;height:100vh' }, [h(ChatPanel)])))) })
+createApp({ render: () => h(NConfigProvider, { theme: dark ? darkTheme : null, themeOverrides: getThemeOverrides(dark) }, () => h(NNotificationProvider, null, { default: () => h(NMessageProvider, null, () =>
+  h(NDialogProvider, null, () => h('main', { style: 'display:flex;height:100vh' }, [h(ChatPanel)]))) })) })
   .use(pinia).use(await i18nReady).use(router).mount('#app')

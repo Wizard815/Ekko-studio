@@ -1,7 +1,7 @@
 import { createApp, h, nextTick } from 'vue'
 import { createPinia } from 'pinia'
 import { RouterView } from 'vue-router'
-import { NConfigProvider, NMessageProvider, NDialogProvider } from 'naive-ui'
+import { NConfigProvider, NMessageProvider, NDialogProvider, NNotificationProvider } from 'naive-ui'
 import router from '../../../packages/client/src/router'
 import ProfileSelector from '../../../packages/client/src/components/layout/ProfileSelector.vue'
 import { useAppStore } from '../../../packages/client/src/stores/hermes/app'
@@ -11,10 +11,10 @@ import '../../../packages/client/src/styles/global.scss'
 
 const pinia = createPinia()
 const app = createApp({ render: () => h(NConfigProvider, {}, { default: () =>
-  h(NMessageProvider, {}, { default: () => h(NDialogProvider, {}, { default: () => [
+  h(NNotificationProvider, null, { default: () => h(NMessageProvider, {}, { default: () => h(NDialogProvider, {}, { default: () => [
     h(ProfileSelector),
     h('main', { style: { height: '90vh', display: 'flex' } }, [h(RouterView)]),
-  ] }) })
+  ] }) }) })
 }) })
 app.use(pinia)
 // Keep real profile switching, routing and HTTP helpers; model discovery is unrelated.

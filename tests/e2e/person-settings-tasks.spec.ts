@@ -248,7 +248,9 @@ test('an assigned Agent opens immediately and receives the task without a second
   await expect(drawer.locator('.n-select')).toHaveCount(0)
   expect(actions).toHaveLength(0)
   const picking = page.waitForEvent('filechooser')
-  await drawer.getByRole('button', { name: '添加附件', exact: true }).click()
+  // Fork: the composer's + opens a menu with Attach files in it, not the file chooser itself.
+  await drawer.getByTestId('composer-plus-menu').click()
+  await page.locator('.n-dropdown-option').getByText('添加附件', { exact: true }).click()
   await (await picking).setFiles([])
   await expect(page.getByRole('menuitem')).toHaveCount(0)
   await drawer.locator('textarea').fill('生成文档')
