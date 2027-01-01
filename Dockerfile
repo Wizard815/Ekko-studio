@@ -70,7 +70,7 @@ RUN npm run verify:sharp-runtime
 # ekko-cli: the bash-first terminal agent (docs/ekko-cli.md), one static binary.
 # It lives in its own repo under its own license. Move the pin to ship a newer one.
 FROM golang:1.24.7 AS ekko-cli
-ARG EKKO_CLI_REF=3e80f1ef14b7178c339ce11f42263f0882b58f34
+ARG EKKO_CLI_REF=1deb475049109d5eca50ea860073b582f895e0ce
 RUN CGO_ENABLED=0 GOBIN=/out go install -trimpath -ldflags="-s -w" github.com/Wizard815/Ekko-CLI/cmd/ekko-cli@${EKKO_CLI_REF} \
     && cp /go/pkg/mod/github.com/*/*@*/LICENSE /out/LICENSE \
     && cp /go/pkg/mod/github.com/*/*@*/THIRD_PARTY.md /out/THIRD_PARTY.md
