@@ -9,7 +9,7 @@ set -euo pipefail
 
 AGENT_REPO="${AGENT_REPO:-https://github.com/Wizard815/hermes-agent.git}"
 AGENT_REF="${AGENT_REF:-main}"
-STUDIO_SRC="${STUDIO_SRC:-https://github.com/Wizard815/hermes-studio.git#${STUDIO_REF:-main}}"
+STUDIO_SRC="${STUDIO_SRC:-https://github.com/Wizard815/Ekko-studio.git#${STUDIO_REF:-main}}"
 BASE_TAG="${BASE_TAG:-hermes-agent:fork}"
 TAG="${TAG:-hermes-studio:unraid}"
 

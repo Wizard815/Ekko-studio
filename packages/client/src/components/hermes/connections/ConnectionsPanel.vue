@@ -15,7 +15,7 @@ import AgentWorkPanel from '@/components/hermes/connections/AgentWorkPanel.vue'
 import { useAgentWorkBadge } from '@/composables/useAgentWorkBadge'
 import { desktopBridge } from '@/utils/desktop-bridge'
 
-type ConnectionTab = 'app' | 'mcu' | 'remote' | 'orb' | 'omi' | 'llm-wiki' | 'agent-work'
+type ConnectionTab = 'app' | 'mcu' | 'studio' | 'orb' | 'omi' | 'llm-wiki' | 'agent-work'
 
 const route = useRoute()
 const router = useRouter()
@@ -23,7 +23,7 @@ const { t } = useI18n()
 const hasRemoteDevices = desktopBridge()?.isDesktop === true && !!desktopBridge()?.remoteDevices
 
 function normalizeTab(value: unknown): ConnectionTab {
-  if (value === 'remote' && hasRemoteDevices) return value
+  if ((value === 'studio' || value === 'remote') && hasRemoteDevices) return 'studio'
   if (value === 'mcu' || value === 'orb' || value === 'omi' || value === 'llm-wiki' || value === 'agent-work') return value
   return 'app'
 }
@@ -92,7 +92,7 @@ function updateTab(value: string | number) {
         </template>
         <AgentWorkPanel />
       </NTabPane>
-      <NTabPane v-if="hasRemoteDevices" name="remote" :tab="t('remoteDevices.title')" display-directive="if">
+      <NTabPane v-if="hasRemoteDevices" name="studio" :tab="t('studioNetwork.title')" display-directive="if">
         <RemoteDevicesPanel />
       </NTabPane>
     </NTabs>

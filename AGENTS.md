@@ -16,6 +16,7 @@ and keep this file small enough to fit into every task context.
 - `docs/harness/jev-integrations.md` - required switches, frontend configuration and registration for JEV consumers.
 - `docs/harness/frontend-ui.md` - required theme surfaces, UI exceptions and automatic checks.
 - `docs/harness/herdr.md` - herdr integration: chat linking, status, plugin and how to test it.
+- `docs/upstream-merges.md` - upstream features this fork says no to (EkkoCloud sign-in, open App browser ports, the APIKey address move) and what to check after a merge.
 - `docs/cleanroom.md` - clean-room chats: a chat's coding agent runs in its own container.
 - `docs/vscode.md` - VS Code (code-server) inside Studio: the Code view on a chat's folder.
 - `docs/agent-screen.md` - the agents' screen (Hermes Bot Screen) in Studio: watch, take over, hand back.

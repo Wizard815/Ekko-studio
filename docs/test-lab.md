@@ -147,7 +147,7 @@ Included:
 | Mattermost (preview) | `mattermost/mattermost-preview:11.11.4` (about 1.1 GB) | labadmin (first user, admin), alice, team Lab |
 | Home Assistant (demo) | `homeassistant/home-assistant:2026.11.1` with `demo:` | onboarding done, owner testadmin |
 | Pondering Orb | built from `Wizard815/pondering-orb#main` | password `lab-pass-123` |
-| Another Studio | built from `Wizard815/hermes-studio#studio-herder` (large, slow) | admin / 123456 |
+| Another Studio | built from `Wizard815/Ekko-studio#studio-herder` (large, slow) | admin / 123456 |
 | ALLGlance | built from the git URL you give | none; port 8080 and health `/` are a guess |
 | Static page (nginx) | `nginx:1.29.8-alpine` | none: a quick check of the lab itself |
 

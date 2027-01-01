@@ -13,11 +13,12 @@ const sessionScrollPositions = new Map<string, MessageViewportScrollSnapshot>();
 import { useTemplateRef } from 'vue'
 import { usePageScriptRoot } from '@/plugins/page-host'
 import { vPageNode } from '@/plugins/page-nodes'
-import { NSpin, NButton, NInput, NCheckbox, NModal, NDropdown } from 'naive-ui'
+import { NSpin, NButton, NInput, NCheckbox, NModal, NDropdown, useMessage } from 'naive-ui'
 import { usePageLoadingTask } from '@/composables/usePageLoading'
 import { ref, computed, nextTick, onBeforeUnmount, onMounted, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
+import ChatEmptyState from "./ChatEmptyState.vue";
 import VirtualMessageList from "./VirtualMessageList.vue";
 import MessageItem from "./MessageItem.vue";
 import { positionTaskPlansAtTurnEnd } from "@/utils/task-plan";
@@ -31,13 +32,15 @@ import { useProfilesStore } from "@/stores/hermes/profiles";
 import { useToolTraceVisibility } from "@/composables/useToolTraceVisibility";
 import { openSubagentStream, subagentIdFromToolCall } from "@/utils/hermes/subagent-stream";
 import { messageScrollPositionKey, rememberMessageScrollPosition } from "./message-scroll-position";
-import { chatSessionAgentAvatar, personAvatarAnimation, personAvatarStyle } from "@/utils/chat-agent-avatar";
+import { chatSessionAgentAvatar } from "@/utils/chat-agent-avatar";
+import { isCatalogCodingAgent, isPluginAgentId } from "@/utils/agent-catalog";
 import { parseThinking } from "@/utils/thinking-parser";
 import { groupCompletedToolsByRun } from "./tool-run-grouping";
 import { useMessageSelection } from './useMessageSelection';
 import type { MessageSelectionRow } from './message-selection';
 import { desktopBridge } from '@/utils/desktop-bridge';
-import type { PersonFlow } from '@/api/person';
+import type { PersonFlow, PersonTaskCard } from '@/api/person';
+import PersonTaskReturnCard from '../person/PersonTaskReturnCard.vue';
 import PersonFlowConversationCard from '../person/PersonFlowConversationCard.vue';
 import { personFlowMessageRows } from '../person/person-flow-message-rows';
 
@@ -45,24 +48,30 @@ const props = withDefaults(defineProps<{
   userLabel?: string
   hideToolCalls?: boolean
   hideRunUsage?: boolean
+  headerActivity?: boolean
   hideReasoning?: boolean
   activityLabel?: string
   approvalPortalToBody?: boolean
   scrollScope?: string
   selectionActionsTarget?: HTMLElement | null
   collaborations?: PersonFlow[]
+  taskCards?: PersonTaskCard[]
 }>(), {
   approvalPortalToBody: false,
   hideToolCalls: false,
   scrollScope: "chat",
   selectionActionsTarget: null,
 })
-const emit = defineEmits<{openCollaboration:[flow:PersonFlow]}>()
+const emit = defineEmits<{openCollaboration:[flow:PersonFlow]; openTaskCard:[task:PersonTaskCard]}>()
 
 usePageScriptRoot('chat', useTemplateRef<HTMLElement>('pageRoot'))
 const chatStore = useChatStore();
 const profilesStore = useProfilesStore();
 const { t } = useI18n();
+const queueNotice = useMessage();
+watch(() => chatStore.safeInsertRejection, failure => {
+  if (failure?.sessionId === chatStore.activeSessionId) queueNotice.warning(t(failure.unconfirmed ? "chat.safeInsertUnconfirmed" : "chat.safeInsertUnavailable"));
+});
 const { toolTraceVisible } = useToolTraceVisibility();
 const listRef = ref<InstanceType<typeof VirtualMessageList> | null>(null);
 const pendingInitialScrollKey = ref<string | null>(null);
@@ -216,22 +225,12 @@ const userProfileName = computed(() => (
 ));
 const userProfileAvatar = computed(() => props.userLabel ? null : activeSessionProfile.value?.avatar || null);
 
-const emptyState = computed(() => {
-  const agent = assistantAgent.value;
-  return {
-    logo: agent.src,
-    alt: agent.label,
-    text: agent.label === "Hermes"
-      ? t("chat.emptyState")
-      : t("chat.emptyStateAgent", { agent: agent.label }),
-  };
-});
 const showEmptyConversation = computed(() => {
   const session = chatStore.activeSession;
   return !chatStore.isLoadingMessages && !isRunIndicatorActive.value
     && !!session && (session.messagesLoaded === true || session.isLocalOnly === true)
     && !session.hasMoreBefore
-    && chatStore.messages.length === 0 && !props.collaborations?.length && (session.messageTotal ?? session.messageCount ?? 0) === 0;
+    && chatStore.messages.length === 0 && !props.collaborations?.length && !props.taskCards?.length && (session.messageTotal ?? session.messageCount ?? 0) === 0;
 });
 
 function assistantMessageBody(message: Message): string {
@@ -311,7 +310,7 @@ const {
   supported: supportsMessageSelection, unavailable: selectionUnavailable, rows: selectionRows,
   start: startSelection, cancel: cancelSelection, toggle: toggleSelection, remove: deleteSelectedMessages,
 } = useMessageSelection(displayMessagesWithForkDivider);
-const messageRows = computed(() => personFlowMessageRows(selectionRows.value,props.collaborations || [],!chatStore.activeSession?.personFlows?.timeline && !!chatStore.activeSession?.hasMoreBefore));
+const messageRows = computed(() => personFlowMessageRows(selectionRows.value,props.collaborations || [],!chatStore.activeSession?.personFlows?.timeline && !!chatStore.activeSession?.hasMoreBefore, props.taskCards));
 const showDeleteConfirmation = ref(false);
 watch(selecting, value => { if (!value) showDeleteConfirmation.value = false; });
 const selectionMenu = ref({ show: false, x: 0, y: 0 });
@@ -420,6 +419,8 @@ const queuedMessages = computed(() => {
 const queuedFloatItems = computed(() => queuedMessages.value.map(message => ({
   id: message.id,
   text: queuedPreview(message),
+  canInsertSafely: Boolean(message.safeInsertRunId),
+  removeDisabled: message.steeringPending,
 })));
 const activeQueueInsertion = computed(() => {
   const sid = chatStore.activeSessionId;
@@ -433,7 +434,8 @@ const canInsertQueuedMessages = computed(() => {
   if (agent === "ekko-agent") {
     return session.source === "builtin_agent" || session.source === "coding_agent" || session.source === "global_agent";
   }
-  if (agent === "codex" || agent === "pi" || agent === "grok" || agent === "antigravity" || agent === "cursor" || (agent === "opencode" || agent === "dsh") || agent === "claude" || agent === "claude-code") return true;
+  if (isPluginAgentId(agent)) return session.source !== "workflow" && session.source !== "group_chat";
+  if (isCatalogCodingAgent(agent)) return true;
   return !session.source || session.source === "cli" || session.source === "global_agent";
 });
 const visibleApproval = computed(() => chatStore.activePendingApproval);
@@ -448,7 +450,7 @@ const hasFloatingPrompt = computed(() => !!visibleApproval.value || !!visibleCla
 const virtualListPadding = computed(() => {
   if (queuedMessages.value.length > 0 && hasFloatingPrompt.value) return "20px 20px 380px";
   if (queuedMessages.value.length > 0 || hasFloatingPrompt.value) return "20px 20px 260px";
-  return "20px";
+  return props.headerActivity ? "12px" : "20px";
 });
 
 const activeSessionScrollKey = computed(() => {
@@ -527,15 +529,15 @@ function removeQueuedMessage(messageId: string) {
   chatStore.removeQueuedMessage(sid, messageId);
 }
 
-function insertQueuedMessage(messageId: string) {
+function insertQueuedMessage(messageId: string, mode: 'safe' | 'immediate' = 'immediate') {
   const sid = chatStore.activeSessionId;
   if (!sid || activeQueueInsertion.value) return;
-  chatStore.insertQueuedMessage(sid, messageId);
+  chatStore.insertQueuedMessage(sid, messageId, mode);
 }
 
 function queueInsertionTitle(messageId: string): string {
   const insertion = activeQueueInsertion.value;
-  if (!insertion) return t("chat.insertQueuedMessage");
+  if (!insertion) return t("chat.interruptAndInsert");
   if (insertion.queueId !== messageId) return t("chat.queueInsertionPending");
   if (insertion.phase === "waiting_for_tool_batch") return t("chat.queueInsertionWaitingTools");
   return t("chat.queueInsertionStopping");
@@ -831,10 +833,7 @@ defineExpose({
       @top-reach="handleTopReach"
     >
       <template #empty>
-        <div class="empty-state">
-          <img :src="emptyState.logo" :alt="emptyState.alt" class="empty-logo" :class="{ 'empty-logo--person': !!personAvatarAnimation(assistantAgent, 'idle') }" :style="personAvatarStyle(assistantAgent)" />
-          <p>{{ emptyState.text }}</p>
-        </div>
+        <ChatEmptyState :agent="assistantAgent" />
       </template>
       <template #before>
         <div v-if="showHistoryArchiveLink" class="history-archive-link-wrap">
@@ -852,6 +851,16 @@ defineExpose({
       </template>
       <template #item="{ message: row }">
         <PersonFlowConversationCard v-if="row.flow" :flow="row.flow" @open="emit('openCollaboration',$event)" />
+        <MessageItem
+          v-else-if="row.task"
+          :message="{ id: row.id, role: 'assistant', content: '', timestamp: row.task.created_at }"
+          :assistant-agent="assistantAgent"
+          read-only
+        >
+          <template #task-card>
+            <PersonTaskReturnCard :result="row.task" @open="emit('openTaskCard', $event)" />
+          </template>
+        </MessageItem>
         <div v-else @contextmenu="openSelectionMenu" @click.capture="handleSelectionRowClick($event, row)" :class="{
           'message-selection-row': selecting && row.group,
           'message-selection-user': selecting && row.group?.kind === 'message' && ['user', 'command'].includes(row.messages[0]?.role),
@@ -864,7 +873,7 @@ defineExpose({
             :aria-label="row.group.kind === 'run' ? t('chat.selectAgentRun') : t('chat.selectSingleMessage')"
             @update:checked="toggleSelection(row.group.id, $event)" />
           <div class="message-selection-body">
-            <div v-for="msg in row.messages" :key="msg.id" class="message-selection-content">
+            <div v-for="msg in row.messages" :key="msg.renderKey ?? msg.id" class="message-selection-content">
               <ToolRunCard
                 v-if="msg.systemType === 'tool-run' && msg.toolRunId && msg.toolMessages"
                 :run-id="msg.toolRunId"
@@ -909,8 +918,8 @@ defineExpose({
       </template>
       <template #after>
         <Transition name="fade">
-        <div v-if="isRunIndicatorActive" class="streaming-indicator">
-          <LiveReasoningStatus
+        <div v-if="isRunIndicatorActive && (!headerActivity || chatStore.compressionState || chatStore.abortState || visibleToolCalls.length)" class="streaming-indicator" :class="{ 'streaming-indicator--compact': headerActivity }">
+          <LiveReasoningStatus v-if="!headerActivity"
             :deployment-session-id="chatStore.activeSessionId || ''"
             :agent="assistantAgent"
             :hide-reasoning="hideReasoning"
@@ -1276,6 +1285,8 @@ defineExpose({
           :can-insert="canInsertQueuedMessages"
           :active-insert-id="activeQueueInsertion?.queueId"
           :insert-title="item => queueInsertionTitle(item.id)"
+          :safe-active="activeQueueInsertion?.guarantee === 'strict'"
+          @insert-safe="id => insertQueuedMessage(id, 'safe')"
           @insert="insertQueuedMessage"
           @remove="removeQueuedMessage"
         />
@@ -1286,7 +1297,6 @@ defineExpose({
 
 <style scoped lang="scss">
 @use "@/styles/variables" as *;
-@use "@/styles/person-avatar" as *;
 
 .message-list-shell {
   color: $text-primary;
@@ -1416,24 +1426,19 @@ defineExpose({
   height: 19px;
 }
 
-.approval-float-panel,
-.queue-float-panel {
+.approval-float-panel {
   pointer-events: auto;
   width: 100%;
   padding: calc(10px * var(--spacing-scale, 1));
-  border: var(--border-width, 1px) solid rgba(var(--accent-info-rgb), 0.22);
+  border: var(--border-width, 1px) solid rgba(var(--accent-primary-rgb), 0.24);
   border-radius: var(--radius-component, 16px);
-  background: #ffffff;
-  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.14);
+  background: var(--theme-overlay-bg, #ffffff);
+  box-shadow: var(--theme-overlay-shadow, 0 14px 40px rgba(0, 0, 0, 0.14));
   backdrop-filter: blur(14px);
 
   .dark & {
-    background: #262626;
+    background: var(--theme-overlay-bg, #262626);
   }
-}
-
-.approval-float-panel {
-  border-color: rgba(var(--accent-primary-rgb), 0.24);
 }
 
 .approval-float-panel--global {
@@ -1442,11 +1447,6 @@ defineExpose({
   bottom: 16px;
   z-index: 2147483000;
   width: min(720px, calc(100vw - 32px));
-}
-
-.queue-float-panel {
-  align-self: flex-end;
-  width: min(380px, 100%);
 }
 
 .float-panel-header {
@@ -1538,142 +1538,6 @@ defineExpose({
   }
 }
 
-.queue-float-header {
-  display: flex;
-  align-items: center;
-  gap: calc(8px * var(--spacing-scale, 1));
-  padding: calc(2px * var(--spacing-scale, 1)) calc(4px * var(--spacing-scale, 1)) calc(8px * var(--spacing-scale, 1));
-  color: $text-secondary;
-  font-size: calc(var(--font-size-base, 14px) * 12 / 14);
-  font-weight: 600;
-
-  strong {
-    margin-inline-start: auto;
-    min-width: 20px;
-    height: 20px;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    border-radius: 999px;
-    background: rgba(var(--accent-info-rgb), 0.16);
-    color: var(--accent-info);
-  }
-}
-
-.queue-orbit {
-  width: 18px;
-  height: 18px;
-  border-radius: 50%;
-  border: var(--border-width, 1px) solid rgba(var(--accent-info-rgb), 0.28);
-  position: relative;
-  animation: queue-spin 1.6s linear infinite;
-
-  span {
-    position: absolute;
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    right: -2px;
-    top: 5px;
-    background: var(--accent-info);
-    box-shadow: 0 0 12px rgba(var(--accent-info-rgb), 0.65);
-  }
-}
-
-.queue-float-list {
-  display: flex;
-  flex-direction: column;
-  gap: calc(6px * var(--spacing-scale, 1));
-  max-height: 172px;
-  overflow-y: auto;
-}
-
-.queue-float-item {
-  display: flex;
-  align-items: center;
-  gap: calc(8px * var(--spacing-scale, 1));
-  min-height: 34px;
-  padding: calc(7px * var(--spacing-scale, 1)) calc(8px * var(--spacing-scale, 1));
-  border-radius: var(--radius-component, 11px);
-  background: rgba(255, 255, 255, 0.68);
-  color: $text-primary;
-
-  .dark & {
-    background: rgba(255, 255, 255, 0.08);
-  }
-}
-
-.queue-index {
-  flex: 0 0 auto;
-  width: 20px;
-  height: 20px;
-  border-radius: var(--radius-component, 7px);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-size: calc(var(--font-size-base, 14px) * 11 / 14);
-  color: var(--accent-info);
-  background: rgba(var(--accent-info-rgb), 0.12);
-}
-
-.queue-text {
-  min-width: 0;
-  flex: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: calc(var(--font-size-base, 14px) * 12 / 14);
-}
-
-.queue-insert,
-.queue-remove {
-  flex: 0 0 auto;
-  width: 24px;
-  height: 24px;
-  border: none;
-  border-radius: var(--radius-component, 8px);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: $text-muted;
-  background: transparent;
-  cursor: pointer;
-  transition: all $transition-fast;
-}
-
-.queue-insert {
-  color: var(--accent-info);
-
-  &:hover:not(:disabled) {
-    color: var(--accent-primary);
-    background: rgba(var(--accent-primary-rgb), 0.12);
-    transform: translateY(-1px);
-  }
-
-  &:disabled {
-    cursor: default;
-    opacity: 0.34;
-  }
-
-  &.queue-insert--active {
-    opacity: 1;
-    color: var(--accent-primary);
-    background: rgba(var(--accent-primary-rgb), 0.12);
-
-    svg {
-      animation: queue-insert-pulse 0.9s ease-in-out infinite alternate;
-    }
-  }
-}
-
-.queue-remove {
-
-  &:hover {
-    color: $error;
-    background: rgba($error, 0.1);
-  }
-}
-
 @media (max-width: 640px) {
   .message-float-stack {
     left: 8px;
@@ -1683,8 +1547,7 @@ defineExpose({
     gap: calc(8px * var(--spacing-scale, 1));
   }
 
-  .approval-float-panel,
-  .queue-float-panel {
+  .approval-float-panel {
     padding: calc(7px * var(--spacing-scale, 1));
     border-radius: var(--radius-component, 14px);
   }
@@ -1694,54 +1557,6 @@ defineExpose({
     right: 8px;
     bottom: max(8px, env(safe-area-inset-bottom));
     width: auto;
-  }
-
-  .queue-float-header {
-    padding: 0 calc(2px * var(--spacing-scale, 1));
-    font-size: calc(var(--font-size-base, 14px) * 11 / 14);
-
-    span:nth-child(2) {
-      display: none;
-    }
-  }
-
-  .queue-orbit {
-    width: 16px;
-    height: 16px;
-
-    span {
-      width: 5px;
-      height: 5px;
-      top: 5px;
-    }
-  }
-
-  .queue-float-list {
-    margin-top: 6px;
-    max-height: min(220px, 34dvh);
-    overflow-y: auto;
-  }
-
-  .queue-float-item {
-    min-height: 30px;
-    padding: calc(5px * var(--spacing-scale, 1)) calc(6px * var(--spacing-scale, 1));
-  }
-
-  .queue-index {
-    width: 18px;
-    height: 18px;
-    border-radius: var(--radius-component, 6px);
-    font-size: calc(var(--font-size-base, 14px) * 10 / 14);
-  }
-
-  .queue-text {
-    font-size: calc(var(--font-size-base, 14px) * 11 / 14);
-  }
-
-  .queue-insert,
-  .queue-remove {
-    width: 22px;
-    height: 22px;
   }
 
   .approval-float-actions {
@@ -1766,21 +1581,6 @@ defineExpose({
   }
 }
 
-@keyframes queue-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-@keyframes queue-insert-pulse {
-  from {
-    transform: translateY(1px);
-  }
-  to {
-    transform: translateY(-2px);
-  }
-}
-
 .queue-float-enter-active,
 .queue-float-leave-active {
   transition: opacity 0.2s ease, transform 0.2s ease;
@@ -1790,28 +1590,6 @@ defineExpose({
 .queue-float-leave-to {
   opacity: 0;
   transform: translateY(10px) scale(0.98);
-}
-
-.empty-state {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  color: $text-muted;
-  gap: calc(12px * var(--spacing-scale, 1));
-
-  .empty-logo {
-    width: 48px;
-    height: 48px;
-    object-fit: contain;
-    opacity: 0.25;
-    &--person { @include person-avatar(48px); opacity: 1; }
-  }
-
-  p {
-    font-size: calc(var(--font-size-base, 14px) * 14 / 14);
-  }
 }
 
 .history-loader-spinner {
@@ -1974,6 +1752,12 @@ defineExpose({
   padding: calc(4px * var(--spacing-scale, 1));
   box-sizing: border-box;
   overflow: hidden;
+}
+
+.streaming-indicator--compact {
+  flex-basis: 34px;
+  height: 34px;
+  min-height: 34px;
 }
 
 .tool-calls-panel {

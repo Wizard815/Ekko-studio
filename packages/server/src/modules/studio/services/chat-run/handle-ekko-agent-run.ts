@@ -122,6 +122,8 @@ export interface EkkoAgentRunSocketData {
   session_source?: 'global_agent' | 'workflow' | 'group_chat'
   group_room_id?: string
   memory_input?: string | ContentBlock[]
+  /** Task-only text used for automatic skill routing when the input merges injected context. */
+  skill_routing_text?: string
   memory_messages?: Array<{
     id?: string
     role: 'user' | 'assistant'
@@ -551,6 +553,8 @@ async function handleEkkoAgentRunImpl(
     ? await createPersonChatAgent(Number(authenticatedUserId),sessionId,undefined,personStageDeliveryId)
     : await createPersonChatAgent(Number(authenticatedUserId), sessionId, personDelivery || personReturn) : getGlobalEkkoAgent(profile)
   const personStageContext = 'personStageContext' in agent ? agent.personStageContext as PersonStageContext : undefined
+  state.cancelEkkoBoundaryInterrupt = 'cancelBoundaryInterrupt' in agent
+    ? expectedRunId => agent.cancelBoundaryInterrupt(sessionId, expectedRunId) : undefined
   state.ekkoBoundaryInterrupt = agent.requestBoundaryInterrupt
     ? (expectedRunId: string) => agent.requestBoundaryInterrupt({ sessionId, expectedRunId }) : undefined
   const workspace = isPersonSession(sessionId) ? agent.sessionWorkspaceDirectory(sessionId) : selectWorkspace(
@@ -1503,6 +1507,7 @@ async function handleEkkoAgentRunImpl(
       user_id: authenticatedUserId,
       profile,
     }
+    const skillRoutingText = typeof data.skill_routing_text === 'string' ? data.skill_routing_text : undefined
     const callbackContext = data.background_delegation_id
       && backgroundContinuationContext?.runtime === 'ekko'
       && backgroundContinuationContext.subagentId === data.background_delegation_id
@@ -1541,6 +1546,7 @@ async function handleEkkoAgentRunImpl(
             },
             toolContext,
             metadata,
+            skillRoutingText,
             backgroundDelegationEnabled: data.background_delegation_enabled !== false,
           }).then((estimate: any) => {
             state.ekkoContext = { fixedContextTokens: estimate.contextTokens }
@@ -1628,6 +1634,7 @@ async function handleEkkoAgentRunImpl(
       },
       toolContext,
       metadata,
+      skillRoutingText,
       ...(callbackContext
         ? {
             contextKey: `${sessionId}:background-callback:${callbackContext.subagentId}`,
@@ -1833,6 +1840,15 @@ async function handleEkkoAgentRunImpl(
       try { interruptedUsage = finalizeInterruptedUsage() }
       catch (usageError) { logger.warn({ err: usageError, sessionId }, '[run-usage] interrupted Ekko usage failed') }
       const workspaceRunChange = completeWorkspaceRunDiff()
+      if (!state.isAborting && state.abortController === abortController && state.queueInsertion?.guarantee === 'immediate') {
+        emit('run.failed', {
+          event: 'run.failed', run_id: runId, queue_id: data.queue_id,
+          interrupted: true, stop_reason: 'queue_insertion', interruption_mode: 'immediate',
+          error: 'Interrupted to insert a queued message', queue_remaining: state.queue.length,
+          background_pending: ekkoBackgroundPendingCount(state, sessionId, data.background_delegation_id),
+          workspace_run_change: workspaceRunChange, run_usage: interruptedUsage,
+        })
+      }
       if (personStageContext) emitEkkoAbortCompletion(state,abortController,emit,{
         run_id:runId,queue_id:data.queue_id,autonomous:data.autonomous === true,
         delegation_id:data.background_delegation_id,
@@ -1870,6 +1886,7 @@ async function handleEkkoAgentRunImpl(
     releaseIdleMcp()
     if (state.abortController === abortController) {
       state.ekkoBoundaryInterrupt = undefined
+      state.cancelEkkoBoundaryInterrupt = undefined
       state.isWorking = false
       state.isAborting = false
       state.runId = undefined

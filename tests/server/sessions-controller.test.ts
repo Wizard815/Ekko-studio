@@ -143,6 +143,12 @@ vi.mock('../../packages/server/src/modules/studio/repositories/users-store', () 
 // No other limited account shares a profile here (tests/server/account-permissions.test.ts covers that).
 vi.mock('../../packages/server/src/modules/studio/repositories/access-store', () => ({ limitedAccountsOfProfile: () => [] }))
 
+// Workflow run lookups must not read whatever test database is on disk.
+vi.mock('../../packages/server/src/modules/studio/repositories/workflow-run-store', async importOriginal => ({
+  ...await importOriginal<typeof import('../../packages/server/src/modules/studio/repositories/workflow-run-store')>(),
+  getWorkflowRunForSession: () => null,
+}))
+
 vi.mock('../../packages/server/src/modules/studio/repositories/usage-store', () => ({
   deleteUsage: vi.fn(),
   getUsage: vi.fn(),

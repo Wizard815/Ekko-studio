@@ -1,3 +1,19 @@
+import { APIKEY_ENDPOINT_MOVE } from '../../../../../shared/fork-choices'
+
+const APIKEY_HOST = 'ai.api.tm'
+// Fork: a saved Provider without its own address uses the preset's, so the preset stays on the old host too.
+export const APIKEY_ORIGIN = `https://${APIKEY_ENDPOINT_MOVE ? APIKEY_HOST : 'api.apikey.fan'}`
+
+export function isApiKeyRelayHost(hostname: string): boolean {
+  return hostname === APIKEY_HOST || hostname === 'apikey.fan' || hostname.endsWith('.apikey.fan')
+}
+
+/** Only the previous API host moved. Keep custom hosts, ports and path prefixes intact. */
+export function upgradeApiKeyBaseUrl(value: string): string {
+  if (!APIKEY_ENDPOINT_MOVE) return value
+  return value.replace(/^(\s*)https:\/\/api\.apikey\.(?:fan|fun)(?::443)?(?=[/?#]|\s*$)/i, `$1https://${APIKEY_HOST}`)
+}
+
 export interface ApiRelaySource {
   profile: string
   provider: string

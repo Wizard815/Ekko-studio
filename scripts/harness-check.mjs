@@ -440,7 +440,7 @@ for (const phrase of [
 // (docs/desktop-house.md). Never upstream Ekko's feeds, which ship stock Ekko.
 {
   const houseRelease = await readText('packages/desktop/src/main/house-release.ts')
-  if (!desktopUpdaterSource.includes('HOUSE_UPDATE_FEED') || !houseRelease.includes("HOUSE_RELEASE_REPO = 'Wizard815/hermes-studio'")) {
+  if (!desktopUpdaterSource.includes('HOUSE_UPDATE_FEED') || !houseRelease.includes("HOUSE_RELEASE_REPO = 'Wizard815/Ekko-studio'")) {
     fail('desktop updater source must use the fork feed from house-release.ts (docs/desktop-house.md)')
   }
   for (const upstream of ['download.ekkolearnai.com/latest', 'EKKOLearnAI/ekko-studio/releases/latest']) {

@@ -29,6 +29,7 @@ export async function leaseEkkoMcpServers(servers: Record<string, unknown> | und
     for (const [name, value] of managed) {
       const server = value as { env: Record<string, string> }
       configured[name] = { ...server,
+        ...(name === 'ekko-studio-devices' ? { requestTimeoutMs: 660_000 } : {}),
         ...(name === 'ekko-studio-browser' ? { requestTimeoutMs: 300_000 } : {}),
         // A Yes/No card in the chat waits up to five minutes.
         ...(name === 'ekko-studio-use' ? { requestTimeoutMs: 360_000 } : {}),
