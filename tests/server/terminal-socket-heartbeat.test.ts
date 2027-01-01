@@ -260,6 +260,26 @@ describe('terminal socket liveness and session restore', () => {
     ])
   })
 
+  it('has tmux redraw for a viewer that reattaches at the same size', async () => {
+    const first = open('repaint-chat')
+    await ready(first.socket)
+    await vi.waitFor(() => expect(first.of('restored')).toHaveLength(1))
+    await vi.waitFor(() => expect(ptyMock.instances).toHaveLength(1))
+    const pty = ptyMock.instances[0]
+    pty.emit('earlier output\r\n')
+    first.socket.close()
+    await vi.waitFor(() => expect(first.socket.readyState).toBe(WebSocket.CLOSED))
+
+    const again = open('repaint-chat')
+    await ready(again.socket)
+    await vi.waitFor(() => expect(again.of('restored')).toHaveLength(1))
+    again.send({ type: 'resize', cols: 51, rows: 52 })
+    again.send({ type: 'resize', cols: 51, rows: 52 })
+    await vi.waitFor(() => expect(pty.resize).toHaveBeenCalledTimes(3))
+    // Off the size and back once; later resizes are passed through untouched.
+    expect(pty.resize.mock.calls).toEqual([[51, 51], [51, 52], [51, 52]])
+  })
+
   it('keeps resize within sane bounds', async () => {
     const client = open('resize-chat')
     await ready(client.socket)

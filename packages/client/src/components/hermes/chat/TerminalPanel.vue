@@ -16,7 +16,9 @@ const { t } = useI18n();
 const message = useMessage();
 const { customization, isDark } = useTheme();
 
-const props = defineProps<{ visible?: boolean; initialCommand?: string }>();
+// sessionId: the chat (or group room) the terminals belong to. Without one the
+// panel shows the shared "default" set.
+const props = defineProps<{ visible?: boolean; initialCommand?: string; sessionId?: string | null }>();
 
 // ─── Terminal themes ────────────────────────────────────────────
 
@@ -156,6 +158,10 @@ function formatHostForPort(hostname: string, port: number): string {
 
 function buildWsUrl(): string {
   const token = getApiKey();
+  const params = new URLSearchParams();
+  if (token) params.set("token", token);
+  if (props.sessionId) params.set("chat_session_id", props.sessionId);
+  const query = params.toString() ? `?${params}` : "";
   const base = getBaseUrlValue();
   const wsProtocol = base
     ? base.startsWith("https")
@@ -166,14 +172,14 @@ function buildWsUrl(): string {
       : "ws:";
 
   if (base) {
-    return `${wsProtocol}//${new URL(base).host}${new URL(base).pathname.replace(/\/$/, "")}/api/hermes/terminal${token ? `?token=${encodeURIComponent(token)}` : ""}`;
+    return `${wsProtocol}//${new URL(base).host}${new URL(base).pathname.replace(/\/$/, "")}/api/hermes/terminal${query}`;
   }
 
   const directDevPort = import.meta.env.VITE_HERMES_DIRECT_WS_PORT;
   const host = import.meta.env.DEV && directDevPort
     ? formatHostForPort(location.hostname, Number(directDevPort))
     : location.host;
-  return `${wsProtocol}//${host}/api/hermes/terminal${token ? `?token=${encodeURIComponent(token)}` : ""}`;
+  return `${wsProtocol}//${host}/api/hermes/terminal${query}`;
 }
 
 function connect() {
@@ -203,6 +209,8 @@ function connect() {
   };
 
   socket.onmessage = (event) => {
+    // Late output from the chat just left must not land in this one.
+    if (ws !== socket) return;
     const data = typeof event.data === "string" ? event.data : "";
     // Control frames are JSON objects with a known type. Shell output can start
     // with "{" too (cat config.json), and that must still reach the terminal.
@@ -219,7 +227,9 @@ function connect() {
   };
 
   socket.onclose = (event) => {
-    if (ws === socket) ws = null;
+    // A socket the panel already dropped (another chat) has nothing to report.
+    if (ws !== socket) return;
+    ws = null;
     isConnecting.value = false;
     if (disposed) return;
 
@@ -740,6 +750,32 @@ watch(() => props.visible, (visible) => {
     connect();
   }
 }, { immediate: true });
+
+// Another chat: drop this chat's terminals (they keep running in tmux) and
+// attach to the new chat's own.
+watch(() => props.sessionId, () => {
+  if (!hasConnected) return;
+  if (reconnectTimer) clearTimeout(reconnectTimer);
+  reconnectTimer = null;
+  const old = ws;
+  ws = null;
+  old?.close(1000);
+  closeTermMenu();
+  unmountActiveTerminal();
+  for (const entry of termMap.values()) entry.term.dispose();
+  termMap.clear();
+  sessions.value = [];
+  activeSessionId.value = null;
+  activeTerm = null;
+  activeFitAddon = null;
+  lastSelection = "";
+  reconnectAttempts = 0;
+  reconnecting.value = false;
+  isConnecting.value = false;
+  connectionError.value = null;
+  hasConnected = Boolean(props.visible);
+  if (hasConnected) connect();
+});
 
 onUnmounted(() => {
   disposed = true;

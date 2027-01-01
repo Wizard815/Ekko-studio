@@ -51,6 +51,8 @@ interface AttachClient {
   cols: number
   rows: number
   history: string
+  /** A new viewer got a replay: have tmux redraw once its size is known. */
+  repaint: boolean
 }
 
 const attaches = new Map<string, AttachClient>()
@@ -94,6 +96,7 @@ function getOrCreateAttach(name: string): AttachClient {
     cols: 80,
     rows: 24,
     history: '',
+    repaint: false,
   }
 
   ptyProcess.onData((data: string) => {
@@ -137,6 +140,7 @@ function getOrCreateAttach(name: string): AttachClient {
 function bindSink(client: AttachClient, owner: string, sink: (data: string) => void): string {
   client.sink = sink
   client.sinkOwner = owner
+  client.repaint = client.history.length > 0
   // Buffered output is a replay: any query in it was answered (or timed out)
   // long ago, and answering again would type the reply into the shell.
   const pending = stripTerminalQueries(client.buffer.join(''))
@@ -311,7 +315,14 @@ export function setupTerminalWebSocket(
           const rows = clampSize(parsed.rows)
           client.cols = cols
           client.rows = rows
-          try { client.pty.resize(cols, rows) } catch { /* ignore */ }
+          try {
+            // The replayed history was drawn for another size, so it can scroll
+            // off screen and leave the pane blank. tmux redraws on a size change,
+            // and an unchanged size is not one: step off it and back.
+            if (client.repaint && rows > 1) client.pty.resize(cols, rows - 1)
+            client.repaint = false
+            client.pty.resize(cols, rows)
+          } catch { /* ignore */ }
           break
         }
 
