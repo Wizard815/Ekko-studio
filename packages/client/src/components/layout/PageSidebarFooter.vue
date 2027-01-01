@@ -6,6 +6,7 @@ import { useRoute } from 'vue-router'
 import { useAccountStore } from '@/stores/account'
 import ProfileAvatar from '@/components/hermes/profiles/ProfileAvatar.vue'
 import SidebarAccountControls from './SidebarAccountControls.vue'
+import { EKKO_CLOUD_ACCOUNT } from '../../../../shared/fork-choices'
 import WebsiteAccountRow from './WebsiteAccountRow.vue'
 import { useNavigationStore } from '@/stores/navigation'
 import { useMobileNavigation } from '@/composables/usePageSidebar'
@@ -124,7 +125,7 @@ async function focusMenu() {
               <span class="account-label">{{ t('settings.tabs.account') }}</span>
             </div>
           </div>
-          <WebsiteAccountRow v-if="showMenu" />
+          <WebsiteAccountRow v-if="EKKO_CLOUD_ACCOUNT && showMenu" />
         </div>
         <SidebarAccountControls @open-modal="closeMenu" @open-navigation-settings="openNavigationSettings" />
       </section>

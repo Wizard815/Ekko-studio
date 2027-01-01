@@ -77,7 +77,7 @@ describe('sending a queued message now (queue insertion)', () => {
     await nextTick()
 
     store.insertQueuedMessage('s1', queueId)
-    expect(chatApi.socketEmit).toHaveBeenCalledWith('insert_queued_run', { session_id: 's1', queue_id: queueId })
+    expect(chatApi.socketEmit).toHaveBeenCalledWith('insert_queued_run', { session_id: 's1', queue_id: queueId, mode: 'immediate' })
 
     const insertion = { session_id: 's1', generation: 'g1', queue_id: queueId, run_id: 'run-1', runtime: 'claude-code', guarantee: 'immediate', requested_at: Date.now() }
     onEvent({ event: 'run.queue_insertion.updated', ...insertion, phase: 'requesting' })

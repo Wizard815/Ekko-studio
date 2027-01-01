@@ -5,6 +5,8 @@ import { invalidateAuth } from '../../packages/client/src/api/auth-invalidation'
 import { cloudViewerKey, viewerStorageKey } from '../../packages/client/src/api/studio/website-account'
 
 let userId = 1
+// Upstream's behaviour with the fork's switch on; ekko-cloud-off.test.ts covers the fork.
+vi.mock('../../packages/shared/fork-choices', () => ({ EKKO_CLOUD_ACCOUNT: true }))
 vi.mock('@/api/client', () => ({ getBaseUrl: () => '', getStoredUserId: () => userId }))
 vi.mock('@/api/studio/cloud-key', () => ({ newCloudKey: async () => null, signCloudChallenge: async () => 'proof' }))
 

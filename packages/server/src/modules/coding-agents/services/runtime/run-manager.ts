@@ -3678,7 +3678,8 @@ export class CodingAgentRunManager {
       })
       if (appServer) {
         startCodexApprovalTurn(child, {
-          fullAccess: !ask,
+          // Reached only when this chat does not ask (/yolo, a clean room, Full Access).
+          fullAccess: !launchAsks(run.launch),
           onSteering: run.launch.codexSteering ? send => this.offerSteering(run, send) : undefined,
           threadId: run.nativeResumeReady ? run.launch.agentNativeSessionId : undefined,
           cwd: run.launch.workspaceDir, model: run.launch.model, effort: run.launch.reasoningEffort, instructions: promptArgument || undefined, text: input, images,
@@ -3784,33 +3785,63 @@ export class CodingAgentRunManager {
       if (text) logger.debug({ runId: run.id, sessionId: run.launch.sessionId, text }, '[coding-agent-run] codex app-server stderr')
     })
     child.stdin?.on('error', err => logger.warn({ err, runId: run.id }, '[coding-agent-run] codex app-server stdin failed'))
-    let completed = false
-    const turn = new CodexAppServerTurn(child, {
-      notify: (method, params) => { this.touch(run); this.handleCodexProtocolEvent(run, method, params) },
-      ask: request => this.askApproval(run, request),
-    })
+    // How the turn ended (Codex's own status), and the signal Studio sent to a process that stayed.
+    let turnStatus: string | undefined
+    let cleanupSignal: NodeJS.Signals | undefined
+    let stopping = false
+    const current = () => run.currentChild === child && !run.exited && !run.stoppedByUser
     const stop = () => {
+      if (stopping) return
+      stopping = true
       try { child.stdin?.end() } catch {}
-      run.currentChildKillTimer = setTimeout(() => { if (childIsRunning(child)) terminateChildProcess(child) }, 1500)
+      if (!current() || !childIsRunning(child)) return
+      run.currentChildKillTimer = setTimeout(() => {
+        if (run.currentChild === child) cleanupSignal = terminateChildProcess(child)
+      }, 1500)
+      run.currentChildKillTimer.unref()
     }
+    const failed = (message: string) => {
+      if (!current()) return
+      run.codexTurnFailed = true
+      run.codexPendingError = message
+    }
+    const turn = new CodexAppServerTurn(child, {
+      notify: (method, params) => {
+        if (!current()) return
+        this.touch(run)
+        this.handleCodexProtocolEvent(run, method, params)
+        if (method !== 'turn/completed') return
+        turnStatus = String(params.turn?.status || 'completed')
+        if (turnStatus !== 'completed') failed(String(params.turn?.error?.message || `Codex turn ${turnStatus}`))
+        stop()
+      },
+      ask: request => this.askApproval(run, request),
+      onSteering: run.launch.codexSteering ? send => this.offerSteering(run, send) : undefined,
+    })
     void turn.run({
       threadId: run.nativeResumeReady ? run.launch.agentNativeSessionId || undefined : undefined,
       cwd: run.launch.workspaceDir,
       text: input,
       images: images.map(image => String(image.path || '')).filter(Boolean),
       developerInstructions: developerInstructions || undefined,
-    }).then(() => { completed = true; stop() }).catch(error => {
-      if (!run.stoppedByUser) run.codexPendingError = error instanceof Error ? error.message : String(error)
+    }).then(() => { turnStatus ||= 'completed'; stop() }).catch(error => {
+      failed(error instanceof Error ? error.message : String(error))
       stop()
     })
     child.on('error', err => {
+      if (run.currentChild !== child) return
+      if (run.currentChildKillTimer) clearTimeout(run.currentChildKillTimer)
+      run.currentChildKillTimer = undefined
       run.currentChild = undefined
       logger.warn({ err, runId: run.id }, '[coding-agent-run] codex app-server failed to start')
       if (!run.printCompleted) this.failCodexExecTurn(run, childProcessErrorMessage(err, run.launch.agentId))
     })
-    child.on('close', code => {
+    child.on('close', (code, signal) => {
+      if (run.currentChild !== child) return
       this.denyOpenApprovals(run, 'The agent stopped')
-      this.codexChildClosed(run, { code: completed ? 0 : code || 1, signal: null })
+      // Exiting cleanly is not finishing the turn.
+      if (!turnStatus && code === 0 && !run.codexPendingError) failed('Codex app-server closed before the turn completed')
+      this.codexChildClosed(run, { code, signal, turnStatus, cleanupSignal })
     })
   }
 

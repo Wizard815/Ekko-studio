@@ -42,6 +42,7 @@ bridge_runtime._refresh_worker_profile_env = lambda *_a, **_k: None
 bridge_runtime._resolve_model = lambda *_a, **_k: "primary-model"
 bridge_runtime._resolve_runtime = lambda *_a, **_k: {"provider": "primary"}
 bridge_runtime._suppress_bridge_platform_hint = lambda: None
+bridge_runtime._sync_shell_hooks = lambda: None
 bridge_runtime._title_user_message = lambda value: value
 bridge_runtime._tool_names_from_definitions = lambda *_a, **_k: []
 bridge_runtime._tool_load_info = lambda *_a, **_k: {}

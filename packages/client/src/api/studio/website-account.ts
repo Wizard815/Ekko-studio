@@ -1,4 +1,5 @@
 import { getBaseUrl, getStoredUserId } from '@/api/client'
+import { EKKO_CLOUD_ACCOUNT } from '../../../../shared/fork-choices'
 import { deleteCloudKey, newCloudKey, saveCloudKey, signCloudChallenge } from './cloud-key'
 
 const endpoint = 'https://api.ekkostudio.xyz/api/studio/website-account/'
@@ -18,6 +19,8 @@ type Action = 'start' | 'status' | 'remove' | 'token' | CloudAction
 
 // Never forward the local account token, selected Profile or browser cookies.
 export async function websitePost(action: Action, payload: object) {
+  // Fork: the only HTTP door to EkkoCloud stays shut.
+  if (!EKKO_CLOUD_ACCOUNT) throw new Error('ekko_cloud_disabled')
   const response = await fetch(endpoint + action, {
     method: 'POST', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
     headers: { 'Content-Type': 'application/json' },

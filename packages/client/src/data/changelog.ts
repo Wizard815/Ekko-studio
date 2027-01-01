@@ -54,7 +54,7 @@ export const changelog: ChangelogEntry[] = [
     changes: [
       'changelog.new_0_8_48_1',
       'changelog.new_0_8_48_2',
-      'changelog.new_0_8_48_3',
+      // Fork: 'changelog.new_0_8_48_3' is off here (docs/upstream-merges.md).
       'changelog.new_0_8_48_4',
       'changelog.new_0_8_48_5',
       'changelog.new_0_8_48_6',
@@ -79,7 +79,7 @@ export const changelog: ChangelogEntry[] = [
     changes: [
       'changelog.new_0_8_46_1',
       'changelog.new_0_8_46_2',
-      'changelog.new_0_8_46_3',
+      // Fork: 'changelog.new_0_8_46_3' is off here (docs/upstream-merges.md).
       'changelog.new_0_8_46_4',
       'changelog.new_0_8_46_5',
     ],
@@ -116,7 +116,7 @@ export const changelog: ChangelogEntry[] = [
     date: '2026-12-13',
     changes: [
       'changelog.new_0_8_43_1',
-      'changelog.new_0_8_43_2',
+      // Fork: 'changelog.new_0_8_43_2' is off here (docs/upstream-merges.md).
       'changelog.new_0_8_43_3',
       'changelog.new_0_8_43_4',
       'changelog.new_0_8_43_5',

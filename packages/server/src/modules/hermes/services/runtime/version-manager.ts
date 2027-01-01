@@ -2,6 +2,7 @@ import { accessSync, constants, existsSync, mkdirSync, readFileSync, readdirSync
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'path'
 import { downloadPackage, officialSourcesOnly, type VersionDownloadSource, type TransferProgress } from './version-download'
 import { DownloadError, downloadError, type DownloadErrorCode } from './download-http'
+import { HOUSE_MANIFEST_URL } from './house-releases'
 import { extractTarGzipArchive } from './runtime-archive'
 import { config } from '../../../studio/public/config'
 import { getHermesAgentVersion, getHermesWebUiVersion } from '../../../studio/public/system-info'
@@ -11,14 +12,8 @@ import { detectHermesHome } from './path'
 import { cleanupRuntimePath, removeRuntimePath, renameRuntimePath } from './runtime-filesystem'
 
 const ACTIVE_VERSION_FILE = 'active-version.json'
-// Wizard's fork lists and downloads Hermes runtimes only from its own GitHub
-// releases (.github/workflows/desktop-house.yml), never from upstream Ekko:
-// upstream runtimes carry stock Hermes Agent, not the fork.
-const HOUSE_RELEASES = 'https://github.com/Wizard815/hermes-studio/releases'
-const DEFAULT_REMOTE_MANIFEST_URL = `${HOUSE_RELEASES}/latest/download/versions.json`
+const DEFAULT_REMOTE_MANIFEST_URL = HOUSE_MANIFEST_URL
 const FALLBACK_REMOTE_MANIFEST_URL = DEFAULT_REMOTE_MANIFEST_URL
-const DEFAULT_DOWNLOAD_BASE_URL = `${HOUSE_RELEASES}/download`
-const DEFAULT_GITHUB_REPO = 'Wizard815/hermes-studio'
 
 export interface ActiveVersionManifest {
   schema: number

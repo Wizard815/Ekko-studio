@@ -389,11 +389,6 @@ export class AgentBridgeClient {
     })
   }
 
-  private isRetryableConnectError(err: any): boolean {
-    const code = String(err?.code || '')
-    return ['ECONNREFUSED', 'ENOENT', 'ECONNRESET', 'EPIPE', 'ETIMEDOUT'].includes(code)
-  }
-
   private async connectSocket(maxRetryMs = this.connectRetryMs): Promise<Socket> {
     const deadline = Date.now() + Math.max(0, Math.min(this.connectRetryMs, maxRetryMs))
     for (;;) {

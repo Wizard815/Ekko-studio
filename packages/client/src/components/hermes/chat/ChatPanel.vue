@@ -550,6 +550,13 @@ const pageSidebarExpanded = computed(() => hasPageSidebar.value && showSessions.
 const toolPanelStyle = computed(() => ({
   width: isMobile.value ? "100%" : `min(${toolPanelWidth.value}px, 100%)`,
 }));
+// The tool panel floats over the chat. These are used together with the chat, so they get room
+// beside it instead: an artifact, the live browser, a project's thread pane, and Code / Screen
+// (whose chat column would be covered whole).
+const toolPanelBeside = computed(() => showToolPanel.value && !isMobile.value
+  && (!!toolPanelStore.artifact || activeToolPanel.value === "browser" || threadPaneShown.value || showSplitCenter.value));
+const chatContentStyle = computed(() => toolPanelBeside.value
+  ? { paddingInlineEnd: `min(${toolPanelWidth.value}px, 100% - 120px)` } : undefined);
 
 function openRealtimeVoice() {
   if (!chatStore.activeSessionId) return;
@@ -4052,6 +4059,7 @@ watch(newChatRequested, (requested) => {
           ref="chatContentWrapperRef"
           class="chat-content-wrapper"
           :class="{ 'chat-content-wrapper--drop-active': isChatDropActive }"
+          :style="chatContentStyle"
           @dragover="handleChatDragOver"
           @dragenter="handleChatDragEnter"
           @dragleave="handleChatDragLeave"

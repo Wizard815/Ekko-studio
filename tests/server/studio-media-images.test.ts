@@ -110,11 +110,11 @@ async function generate(mode: string, extra = {}, user = 1, bound = user, boundP
   return ctx
 }
 
-it('uses the APIKey global endpoint once for default image generation', async () => {
+it('uses the APIKey preset endpoint once for default image generation', async () => {
   const preset = PROVIDER_PRESETS.find(item => item.value === 'fun-codex')!
   await writeFile(configPath(), YAML.dump({ providers: { 'fun-codex': { base_url: preset.base_url, api_key: 'image-fixture' } } }))
   expect((await generate('text')).body.ok).toBe(true)
-  expect(http.mock.calls.map(([url]) => url)).toEqual(['https://ai.api.tm/v1/images/generations'])
+  expect(http.mock.calls.map(([url]) => url)).toEqual(['https://api.apikey.fan/v1/images/generations'])
 })
 
 it.each(['text', 'edit'])('routes a projected %s to the account upstream and saves only the final SSE image', async mode => {

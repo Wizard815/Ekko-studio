@@ -1,3 +1,4 @@
+import { APIKEY_ENDPOINT_MOVE } from '../../../shared/fork-choices'
 import { replaceApiKeyDomains, replaceLegacyDomain, upgradeApiKeyEndpoints } from '../modules/studio/services/providers/apikey-domain-replacement'
 import { getHermesBaseDir, getProfileDir, listProfileNamesFromDisk } from '../modules/hermes/services/profiles/profile'
 import { runStartupTasks, type StartupTask } from '../modules/studio/services/startup-tasks'
@@ -8,7 +9,7 @@ import { migratePersistedPiRuntimeMcpConfigs, restorePersistedCodexProxyTargets,
 
 /** Ordered, append-only list of one-time startup operations. See docs/harness/startup-tasks.md. */
 export function getStartupTasks(): StartupTask[] {
-  return [
+  const tasks: StartupTask[] = [
     {
       id: '2026-09-12-hermes-apikey-domain-v1',
       title: 'Replace apikey.fun domains with apikey.fan in Hermes configuration',
@@ -49,6 +50,8 @@ export function getStartupTasks(): StartupTask[] {
       },
     },
   ]
+  // Fork: never rewrite saved Provider addresses. Left out, so it is not recorded as done either.
+  return APIKEY_ENDPOINT_MOVE ? tasks : tasks.filter(task => task.id !== '2026-12-21-apikey-endpoint-v2')
 }
 
 export function runRegisteredStartupTasks() {

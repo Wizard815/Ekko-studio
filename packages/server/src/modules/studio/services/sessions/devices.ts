@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { AuthenticatedUser } from '../../public/auth'
 import type { TranscriptMessage } from '../../repositories/session-store'
 import { importTranscript } from './control'
+import { deviceCommandRefusal } from './device-approval'
 
 export class DeviceSessionError extends Error {
   constructor(readonly status: number, message: string) { super(message) }
@@ -67,6 +68,9 @@ function integer(value: unknown, min: number, max: number) {
   return value
 }
 
+// The names of the last list: the person's question about a device names it, not only its opaque id.
+const deviceNames = new Map<string, string>()
+
 const terminalErrors: Record<string, [number, string]> = {
   disabled: [403, 'Remote terminal access is off. The user can enable it in Desktop device settings.'],
   forbidden: [403, 'Remote terminal requires an active administrator login on the destination.'],
@@ -84,7 +88,14 @@ export async function deviceSessions(user: AuthenticatedUser, profile: string, i
   if (!input || typeof input !== 'object' || Array.isArray(input)) invalid()
   const args = input as Record<string, unknown>
   const { action, device_id, remote_session_id, remote_profile } = args
-  if (action === 'list') return queryDesktop({ action, userId: user.id })
+  if (action === 'list') {
+    const result = await queryDesktop({ action, userId: user.id }) as { devices?: Array<{ device_id?: unknown; name?: unknown }> }
+    if (Array.isArray(result.devices)) {
+      deviceNames.clear()
+      for (const { device_id, name } of result.devices) if (typeof device_id === 'string' && typeof name === 'string') deviceNames.set(device_id, name)
+    }
+    return result
+  }
   if (typeof device_id !== 'string' || !/^(?:peer|manual):[^\s/?#]{1,128}$/.test(device_id)) invalid()
   if (action === 'terminal_open' || action === 'terminal_close' || action === 'terminal_exec') {
     const allowed = ['action', 'device_id', 'context_id']
@@ -95,7 +106,12 @@ export async function deviceSessions(user: AuthenticatedUser, profile: string, i
     if (terminal_id !== undefined && (typeof terminal_id !== 'string' || !/^[a-f0-9-]{36}$/.test(terminal_id))) invalid()
     if (action === 'terminal_exec' && (typeof command !== 'string' || !command.trim() || command.length > 8192 || command.includes('\0'))) invalid()
     const timeout_ms = integer(args.timeout_ms ?? 30_000, 1000, 600_000)
-    const scope = JSON.stringify([user.id, profile, resolveChat(context_id)])
+    const chat = resolveChat(context_id)
+    if (action === 'terminal_exec') {
+      const refusal = await deviceCommandRefusal(user.id, chat, { id: device_id, name: deviceNames.get(device_id) }, command as string, signal)
+      if (refusal) throw new DeviceSessionError(403, refusal)
+    }
+    const scope = JSON.stringify([user.id, profile, chat])
     const result = await queryDesktop({ action, device_id, userId: user.id, scope, terminal_id, command, timeout_ms },
       signal, timeout_ms + 35_000) as { terminal_error?: string }
     if (result.terminal_error) {

@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { NButton, NInput, NModal, NPopconfirm, NTag } from 'naive-ui'
 import { useI18n } from 'vue-i18n'
+import { EKKO_CLOUD_ACCOUNT } from '../../../../shared/fork-choices'
 import { useRemoteControlStore } from '@/stores/remote-control'
 
 const { t } = useI18n()
@@ -12,7 +13,7 @@ const busy = computed(() => !['idle', 'connected'].includes(remote.state))
 
 watch(show, value => {
   pairing.value = ''
-  if (value && !busy.value) void remote.refresh()
+  if (EKKO_CLOUD_ACCOUNT && value && !busy.value) void remote.refresh()
 }, { immediate: true })
 
 function start() {
@@ -23,7 +24,7 @@ function start() {
 </script>
 
 <template>
-  <NModal v-model:show="show" preset="card" :title="t('sidebar.remoteControl')" class="studio-remote-modal"
+  <NModal v-if="EKKO_CLOUD_ACCOUNT" v-model:show="show" preset="card" :title="t('sidebar.remoteControl')" class="studio-remote-modal"
     style="width: min(510px, 94vw)">
     <form class="remote-devices" @submit.prevent="start">
       <header>

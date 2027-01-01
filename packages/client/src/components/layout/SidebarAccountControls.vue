@@ -9,6 +9,7 @@ import LanguageSwitch from '@/components/layout/LanguageSwitch.vue'
 import ThemeSwitch from '@/components/layout/ThemeSwitch.vue'
 import { changelog } from '@/data/changelog'
 import { getStoredUserId } from '@/api/client'
+import { EKKO_CLOUD_ACCOUNT } from '../../../../shared/fork-choices'
 import { useRemoteControlStore } from '@/stores/remote-control'
 import { cloudViewerPrefix, viewerStorageKey } from '@/api/studio/website-account'
 import { clearThemeBackgroundCache } from '@/api/studio/theme'
@@ -56,12 +57,12 @@ function handleReloadClient() {
 }
 
 async function handleLogout() {
-  useRemoteControlStore().reset()
+  if (EKKO_CLOUD_ACCOUNT) useRemoteControlStore().reset()
   const userId = getStoredUserId();
   if (userId) await clearThemeBackgroundCache(userId);
   // The website display belongs to this browser, independently of the local login.
   for (const key of Object.keys(localStorage)) {
-    if (key !== viewerStorageKey && !key.startsWith(cloudViewerPrefix)) localStorage.removeItem(key)
+    if (!EKKO_CLOUD_ACCOUNT || key !== viewerStorageKey && !key.startsWith(cloudViewerPrefix)) localStorage.removeItem(key)
   }
   window.location.reload();
 }

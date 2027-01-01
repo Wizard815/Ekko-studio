@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import {
+  ACCESS_GROUP_MEMBERS_SCHEMA, ACCESS_GROUP_PROFILES_SCHEMA, ACCESS_GROUPS_SCHEMA, ACCESS_DEFAULTS_SCHEMA,
   GC_MESSAGES_SCHEMA, GC_ROOM_AGENTS_SCHEMA, GC_ROOM_MEMBERS_SCHEMA, USERS_SCHEMA, USER_PROFILES_SCHEMA,
 } from '../../packages/server/src/modules/studio/infrastructure/database/schemas'
 import { ChatStorage } from '../../packages/server/src/modules/studio/sockets/group-chat'
@@ -54,6 +55,8 @@ beforeEach(async () => {
   profiles = join(fixture.home, 'hermes', 'profiles')
   db = fixture.db = new DatabaseSync(':memory:')
   for (const [name, schema] of Object.entries({
+    access_groups: ACCESS_GROUPS_SCHEMA, access_group_members: ACCESS_GROUP_MEMBERS_SCHEMA,
+    access_group_profiles: ACCESS_GROUP_PROFILES_SCHEMA, access_defaults: ACCESS_DEFAULTS_SCHEMA,
     users: USERS_SCHEMA, user_profiles: USER_PROFILES_SCHEMA, gc_room_agents: GC_ROOM_AGENTS_SCHEMA,
     gc_room_members: GC_ROOM_MEMBERS_SCHEMA, gc_messages: GC_MESSAGES_SCHEMA,
   })) {

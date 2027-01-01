@@ -5,6 +5,8 @@ import { readCloudPairing } from '../../packages/client/src/api/studio/remote-co
 import { cloudViewerKey, getCloudAccess, viewerStorageKey } from '../../packages/client/src/api/studio/website-account'
 import { useRemoteControlStore } from '../../packages/client/src/stores/remote-control'
 
+// Upstream's behaviour with the fork's switch on; ekko-cloud-off.test.ts covers the fork.
+vi.mock('../../packages/shared/fork-choices', () => ({ EKKO_CLOUD_ACCOUNT: true }))
 vi.mock('@/api/client', () => ({ getBaseUrl: () => '', getStoredUserId: () => 1 }))
 
 const { io } = vi.hoisted(() => ({ io: vi.fn() }))

@@ -19,6 +19,12 @@ vi.mock('../../packages/server/src/modules/studio/public/system-info', () => ({
 }))
 vi.mock('../../packages/server/src/modules/hermes/services/runtime/discovery', () => ({ discoverHermesCliInstallations: async () => [] }))
 vi.mock('../../packages/server/src/modules/hermes/services/runtime/path', () => ({ detectHermesHome: () => config.appHome }))
+// The fork's two default sources are the same GitHub releases; give the first one its own
+// address here so the fallback test can tell them apart.
+vi.mock('../../packages/server/src/modules/hermes/services/runtime/house-releases', () => ({
+  HOUSE_MANIFEST_URL: 'https://manifest.invalid/versions.json',
+  HOUSE_DOWNLOAD_BASE_URL: 'https://mirror.invalid', HOUSE_GITHUB_REPO: 'house/repo',
+}))
 vi.mock('node:https', () => ({
   get: (url: URL, options: Parameters<typeof get>[1], callback: (res: IncomingMessage) => void) =>
     get(new URL(url.pathname + url.search, origin), options, callback),

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { EKKO_CLOUD_ACCOUNT } from '../../../../../shared/fork-choices'
 import { copyToClipboard } from '@/utils/clipboard'
 import { deploymentUrl } from '@/utils/deployment-url'
 import { usePageLoadingTask } from '@/composables/usePageLoading'
@@ -973,7 +974,7 @@ onUnmounted(() => {
           <NSpin v-if="authorizationLoading.cloud && !cloudAuthorization" size="small" />
 
           <template v-else-if="cloudAuthorization">
-            <NButton size="small" :disabled="authorizationExpired || authorizationLoading.cloud" @click="copyStudioPairing">
+            <NButton v-if="EKKO_CLOUD_ACCOUNT" size="small" :disabled="authorizationExpired || authorizationLoading.cloud" @click="copyStudioPairing">
               {{ t('common.copy') }} · {{ t('sidebar.remoteCode') }}
             </NButton>
             <div class="connection-qr" :class="{ 'connection-qr--expired': authorizationExpired }">

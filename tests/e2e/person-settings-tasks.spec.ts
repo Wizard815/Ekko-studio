@@ -168,7 +168,9 @@ test('retains the ordinary chat task drawer when sharing its list with settings'
 async function openAddMenu(page: Page) {
   await page.locator('.person-compose').getByRole('button', { name: '添加', exact: true }).click()
   const items = page.getByRole('menuitem')
-  await expect(items).toHaveText(['新建任务', '添加媒体'])
+  // The Bot's own actions come first; the composer's (repo, reply style) follow.
+  await expect(items.nth(0)).toHaveText('新建任务')
+  await expect(items.nth(1)).toHaveText('添加媒体')
   return items
 }
 
@@ -261,7 +263,7 @@ test('mobile Add media opens the original file picker and task creation without 
   const { errors, actions } = await setup(page)
   const menu = await openAddMenu(page)
   const picking = page.waitForEvent('filechooser')
-  await menu.last().click()
+  await menu.nth(1).click()
   const picker = await picking
   expect(picker.isMultiple()).toBe(true)
   await picker.setFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('hello') })

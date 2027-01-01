@@ -3531,11 +3531,26 @@ export class ChatRunSocket {
       })
       return
     }
+    const startedAt = state?.runStartedAt
     void start(socket).catch(error => {
-      if (!next.personDelivery && !next.personStageDelivery) { logger.warn(error, 'Queued run failed'); return }
+      if (!next.personDelivery && !next.personStageDelivery) {
+        logger.warn(error, 'Queued run failed')
+        // A run that was refused before its agent took over (no access any more, say) has nobody else
+        // to end it: say so and go on with the queue, or the chat shows as working for good.
+        if (!state || this.sessionMap.get(sessionId) !== state || state.runStartedAt !== startedAt
+          || !state.isWorking || state.runId || state.abortController || state.activeRunMarker || state.isAborting) return
+        state.isWorking = false
+        state.profile = undefined
+        this.emitExternalEvent(sessionId, 'run.failed', {
+          event: 'run.failed', queue_id: next.queue_id, queue_remaining: state.queue.length,
+          error: error instanceof Error ? error.message : String(error),
+        })
+        this.dequeueNextQueuedRun(socket, sessionId, fallbackProfile)
+        return
+      }
       deliveryError = String(error)
-      const state = this.sessionMap.get(sessionId)
-      if (state) state.isWorking = false
+      const latest = this.sessionMap.get(sessionId)
+      if (latest) latest.isWorking = false
       this.dequeueNextQueuedRun(socket, sessionId, fallbackProfile)
     }).finally(() => {
       if (next.personStageDelivery && !deliverySettled) finishPersonStageDelivery(next.personStageDelivery.userId,next.personStageDelivery.deliveryId,false,'Stage reporting interrupted')

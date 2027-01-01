@@ -138,7 +138,7 @@ function pythonFromLauncher(scripts: LauncherScript[], env: NodeJS.ProcessEnv): 
 
     // Newer installers write unquoted `exec /abs/python3 -I -c ...` wrappers.
     for (const match of contents.matchAll(/^\s*exec\s+(\/[^\s"';]+)/gm)) {
-      if (isPythonExecutable(match[1]) && existsSync(match[1])) return match[1]
+      if (isPythonExecutable(match[1]) && isFile(match[1])) return match[1]
     }
   }
   return undefined

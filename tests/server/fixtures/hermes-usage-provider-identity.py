@@ -12,6 +12,7 @@ class UsageProviderIdentityTests(unittest.TestCase):
     def identity(self, selected, provider='custom', **agent):
         pool = bridge_pool.AgentPool.__new__(bridge_pool.AgentPool)
         pool._sessions = {'session': SimpleNamespace(agent=SimpleNamespace(**agent), config={'provider': selected})}
+        pool._first_output_at = {}
         events = []
         pool._append_event = lambda session_id, event: events.append(event)
         pool._post_api_request_usage_hook(session_id='session', usage={'input_tokens': 1}, provider=provider)

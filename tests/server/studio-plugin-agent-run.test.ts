@@ -7,7 +7,7 @@ import { PluginStore } from '../../packages/server/src/modules/studio/services/p
 import type { AgentSession } from '../../packages/plugin-sdk/src'
 import type { PluginPermission } from '../../packages/plugin-sdk/src'
 
-const fixture = vi.hoisted(() => ({ home: '', sessions: new Map<string, any>(), rows: [] as any[], agents: new Map<string, any>(), lease: vi.fn(), revoked: vi.fn(), stop: vi.fn(), usage: vi.fn(), totals: vi.fn() }))
+const fixture = vi.hoisted(() => ({ home: '', sessions: new Map<string, any>(), rows: [] as any[], agents: new Map<string, any>(), lease: vi.fn(), revoked: vi.fn(), stop: vi.fn(), usage: vi.fn(), totals: vi.fn(), user: vi.fn((id: number): any => ({ id, username: 'owner', role: 'super_admin', status: 'active' })) }))
 vi.mock('../../packages/server/src/modules/studio/public/config', () => ({ config: { get appHome() { return fixture.home } } }))
 vi.mock('../../packages/server/src/modules/studio/public/logging', () => ({ logger: { info() {}, warn() {}, debug() {} } }))
 vi.mock('../../packages/server/src/modules/studio/public/runs/prompt', () => ({ getSystemPrompt: () => 'Studio instructions' }))
@@ -27,6 +27,10 @@ vi.mock('../../packages/server/src/modules/studio/repositories/session-store', (
   addMessage: (message: any) => { const id = fixture.rows.length + 1; fixture.rows.push({ ...message, id }); return id },
   addMessages: (messages: any[]) => messages.map(message => { const id = fixture.rows.length + 1; fixture.rows.push({ ...message, id }); return id }),
   updateSessionStats() {},
+}))
+// Queued messages are checked against their account again before they start (docs/accounts.md).
+vi.mock('../../packages/server/src/modules/studio/repositories/users-store', async importOriginal => ({
+  ...await importOriginal<object>(), findUserById: (id: number) => fixture.user(id),
 }))
 vi.mock('../../packages/server/src/modules/studio/repositories/run-usage-store', () => ({ completeRunUsage: (_session: string, runId: string, assistantMessageId: string) => ({ runId, assistantMessageId, inputTokens: null, outputTokens: null }) }))
 vi.mock('../../packages/server/src/modules/studio/services/chat-run/compression', () => ({
@@ -335,6 +339,28 @@ it('lets an opted-in plugin finish the full tool batch before exactly one new us
   expect(state.safeQueueInsertion).toBeUndefined()
   expect(shouldStop()).toBe(false)
   expect(f.events.find(e => e.dequeued_queue_id === 'B').queued_messages[0].safe_insert_run_id).toBeUndefined()
+})
+
+it('reports a queued message that is refused before its agent starts, and goes on with the queue', async () => {
+  const { ChatRunSocket } = await import('../../packages/server/src/modules/studio/sockets/chat-run')
+  const f = await setup(async () => ({ content: [{ type: 'text', text: 'Done' }], finishReason: 'stop' }))
+  const server = Object.assign(Object.create(ChatRunSocket.prototype), {
+    sessionMap: f.states, nsp: f.nsp, ekkoExecutions: new Map(), runWaiters: new Map(),
+    beginTaskPlanRun() {}, finishTaskPlanRun() {}, emitPendingInteraction() {},
+  })
+  const agentId = 'plugin:example/assistant'
+  const first = server.handleRun(f.socket, {
+    session_id: 'session', coding_agent_id: agentId, source: 'coding_agent',
+    mode: 'global', workspace: f.workspace, input: 'original',
+  }, 'work')
+  const state = f.states.get('session')
+  state.queue = ['refused', 'next'].map(input => ({ input, queue_id: input, codingAgentId: agentId, mode: 'global', source: 'coding_agent' }))
+  fixture.user.mockReturnValueOnce({ id: 2, username: 'owner', role: 'admin', status: 'disabled' })
+  await first
+  await vi.waitFor(() => expect(state.isWorking).toBe(false))
+  expect(f.events.filter(e => e.event === 'run.failed')).toMatchObject([{ queue_id: 'refused', queue_remaining: 1, error: expect.stringContaining('disabled') }])
+  expect(fixture.rows.filter(row => row.role === 'user').map(row => row.content)).toEqual(['original', 'next'])
+  expect(state.queue).toEqual([])
 })
 
 it.each(['ekko', 'hermes', 'pi', 'plugin:example/assistant'])('rejects absent or refused %s boundaries without aborting or promoting', async runtime => {

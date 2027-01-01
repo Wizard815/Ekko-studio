@@ -58,7 +58,11 @@ it('previews recent turns but imports a complete, separate local session through
         if (role === 'super_admin') {
           shared = await issueModelRunJwt(user)
           setChatRunServer({deviceTerminalSession: (context, profile, requester) =>
-            context === 'active' && profile === 'work' && requester === user.id ? 'shared-chat' : undefined})
+            context === 'active' && profile === 'work' && requester === user.id ? 'shared-chat' : undefined,
+            askInChat: (session, question, choices) => new Promise(resolve => {
+              process.once('message', event => resolve(event.answer))
+              process.send({asked:{session, question, choices}})
+            })})
         }
         return runMcpCredentials.issue({sessionId:role, userId:user.id, profile:'work', contextId:role, agentId:'codex', isActive:()=>true})
       }
@@ -73,6 +77,14 @@ it('previews recent turns but imports a complete, separate local session through
   onTestFinished(() => db.close())
   const messages = ['one', 'two', 'three', 'four'].map((content, i) => ({ role: i % 2 ? 'assistant' : 'user', content, timestamp: 10 + i }))
   const queries: any[] = []
+  // A chat on Ask: every command on another device waits for the person's answer.
+  const answers: Array<string | null> = []
+  const asked: any[] = []
+  app.on('message', (event: any) => {
+    if (!event.asked) return
+    asked.push(event.asked)
+    app.send({ answer: answers.shift() })
+  })
   const device_id = 'manual:one'
   const session_id = 'remote-id'
   app.on('message', (event: any) => {
@@ -82,7 +94,7 @@ it('previews recent turns but imports a complete, separate local session through
     const result = query.action === 'terminal_exec' ? { output: 'hello', exit_code: 0 }
       : query.action === 'terminal_open' ? { terminal_id: 'fixture' }
       : query.action === 'terminal_close' ? { closed: true }
-      : query.action === 'list' ? { count: 1, devices: [{ device_id }] }
+      : query.action === 'list' ? { count: 1, devices: [{ device_id, name: 'Laptop' }] }
       : query.action === 'sessions' ? { sessions: [{ session_id }] }
       : { device_id, session_id, messages, profile: 'remote', title: 'Original', message_count: messages.length }
     app.send({ type: 'studio-device-result', id, result })
@@ -125,7 +137,12 @@ it('previews recent turns but imports a complete, separate local session through
   expect(await call('terminal_exec', { device_id, command: ' ', timeout_ms: 1 })).toMatchObject({ isError: true })
   expect(queries).toHaveLength(before)
   expect(await call('terminal_open', { device_id })).toMatchObject({ terminal_id: 'fixture' })
+  answers.push('No', null, 'Allow once')
+  for (let i = 0; i < 2; i++) expect(await call('terminal_exec', { device_id, command: 'echo hello' })).toMatchObject({ isError: true })
+  expect(queries).toHaveLength(before + 1)
   expect(await call('terminal_exec', { device_id, command: 'echo hello' })).toMatchObject({ output: 'hello', exit_code: 0 })
+  expect(asked).toHaveLength(3)
+  expect(asked[2]).toMatchObject({ session: 'super_admin', question: expect.stringMatching(/"Laptop" \(manual:one\).*\n\necho hello$/s) })
   expect(await call('terminal_close', { device_id })).toEqual({ closed: true })
   for (const request of queries.slice(before)) expect(JSON.parse(request.scope)).toEqual([request.userId, 'work', 'super_admin'])
   expect(queries[before + 1]).toMatchObject({ action: 'terminal_exec', device_id, command: 'echo hello', timeout_ms: 30000 })

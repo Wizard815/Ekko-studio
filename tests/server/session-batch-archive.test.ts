@@ -40,11 +40,15 @@ const unsubscribe = businessEvents.subscribe('archive-test', event => {
 beforeAll(async () => {
   state.db = new DatabaseSync(':memory:')
   initAllHermesTables()
+  // The fork also checks who owns a chat, against the real account tables (docs/accounts.md).
+  const { db } = state
+  db.exec("INSERT INTO users(id,username,password_hash,role,created_at,updated_at) VALUES (7,'tester','','admin',1,1)")
+  for (const profile of ['default', 'work']) db.prepare('INSERT INTO user_profiles(user_id,profile_name,created_at) VALUES (7,?,1)').run(profile)
   setChatRunServer({ isSessionRunning, abortSession })
   const app = new Koa()
   app.use(bodyParser())
   app.use(async (ctx, next) => {
-    ctx.state.user = { id: 1, username: 'tester', role: 'admin' }
+    ctx.state.user = { id: 7, username: 'tester', role: 'admin' }
     await next()
   })
   app.use(sessionRoutes.routes())
@@ -72,11 +76,11 @@ async function batch(...sessions: ReturnType<typeof target>[]) {
 }
 
 it('applies single-session access checks per target and continues after a storage exception', async () => {
-  for (const [id, source, profile] of [
+  for (const [id, source, profile, owner = 7] of [
     ['broken', 'cli', 'default'], ['global', 'global_agent', 'default'], ['other', 'cli', 'other'],
-    ['person-task-x', 'cli', 'default'], ['person-main-x', 'cli', 'default'], ['workflow', 'workflow', 'default'],
+    ['person-task-x', 'cli', 'default'], ['person-main-x', 'cli', 'default', 8], ['workflow', 'workflow', 'default'],
     ['ok', 'coding_agent', 'work'],
-  ]) createSession({ id, source, profile, user_id: 7, studio_user_id: 7 })
+  ] as Array<[string, string, string, number?]>) createSession({ id, source, profile, user_id: owner, studio_user_id: owner })
   state.db!.exec(`CREATE TRIGGER reject_one BEFORE UPDATE OF is_archived ON ${SESSIONS_TABLE}
     WHEN OLD.id = 'broken' BEGIN SELECT RAISE(ABORT, 'fixture failure'); END`)
   const targets = [target('broken'), target('global'), target('other', 'other'), target('missing'),
@@ -128,6 +132,26 @@ it('validates the entire request before writing', async () => {
     expect((await post('/batch-archive', { sessions })).status).toBe(400)
   }
   expect(getSession('unchanged')?.is_archived).toBe(0)
+})
+
+it('never archives the chats of another account that shares the Profile', async () => {
+  const db = state.db!
+  db.exec(`INSERT INTO users(id,username,password_hash,role,created_at,updated_at) VALUES (8,'peer','','admin',1,1);
+    INSERT INTO user_profiles(user_id,profile_name,created_at) VALUES (8,'work',1)`)
+  try {
+    createSession({ id: 'peers', source: 'cli', profile: 'work', user_id: 8, studio_user_id: 8 })
+    createSession({ id: 'mine', source: 'cli', profile: 'work', user_id: 7, studio_user_id: 7 })
+    createSession({ id: 'nobodys', source: 'cli', profile: 'work' })
+    removed.mockClear()
+    expect((await batch(target('peers', 'work'), target('mine', 'work'), target('nobodys', 'work'))).map((r: any) => r.status))
+      .toEqual(['not_found', 'archived', 'not_found'])
+    expect((await post('/peers/archive')).status).toBe(404)
+    expect(getSession('peers')?.is_archived).toBe(0)
+    expect(getSession('nobodys')?.is_archived).toBe(0)
+    expect(removed).toHaveBeenCalledTimes(1)
+  } finally {
+    db.exec('DELETE FROM user_profiles WHERE user_id=8; DELETE FROM users WHERE id=8')
+  }
 })
 
 it('delivers large batches silently to both subscribed owner clients and not another account', async () => {

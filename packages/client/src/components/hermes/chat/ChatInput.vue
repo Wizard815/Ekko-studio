@@ -620,12 +620,7 @@ const inputWrapperRef = ref<HTMLElement | null>(null)
 const showPlusMenu = ref(false)
 const plusMenuX = ref(0)
 const plusMenuY = ref(0)
-const plusMenuOptions = computed<DropdownOption[]>(() => [
-  {
-    label: t('chat.attachFiles'),
-    key: 'attach',
-    icon: () => h('span', { class: 'plus-menu-icon', 'aria-hidden': 'true' }, '📎'),
-  },
+const composerMenuOptions = computed<DropdownOption[]>(() => [
   ...(isStoredSuperAdmin() ? [{
     label: t('repoPack.button'),
     key: 'repo',
@@ -652,6 +647,22 @@ const plusMenuOptions = computed<DropdownOption[]>(() => [
     })),
   },
 ])
+
+const plusMenuOptions = computed<DropdownOption[]>(() => [
+  {
+    label: t('chat.attachFiles'),
+    key: 'attach',
+    icon: () => h('span', { class: 'plus-menu-icon', 'aria-hidden': 'true' }, '📎'),
+  },
+  ...composerMenuOptions.value,
+])
+/** A host with its own + actions (Bots: new task, media) keeps the composer's own ones below them. */
+const hostMenuOptions = computed<DropdownOption[]>(() => [...(props.addMenuOptions || []), ...composerMenuOptions.value])
+
+function handleHostMenuSelect(key: string | number) {
+  if (props.addMenuOptions?.some(option => option.key === key)) emit('addAction', key, handleAttachClick)
+  else handlePlusMenuSelect(key)
+}
 
 function togglePlusMenu() {
   if (showPlusMenu.value) {
@@ -1141,7 +1152,7 @@ function addFiles(files: File[]) {
 
 const addMenuOpen = ref(false)
 watch(submissionKey, () => { addMenuOpen.value = false })
-const addLabel = computed(() => t(props.addMenuOptions ? 'common.add' : 'chat.attachFiles'))
+const addLabel = computed(() => t('common.add'))
 
 function handleAttachClick() {
   fileInputRef.value?.click()
@@ -1648,18 +1659,16 @@ function openAttachmentPreview(attachment: Attachment) {
               @select="handlePlusMenuSelect"
               @clickoutside="showPlusMenu = false"
             />
-            <RepoPackButton v-if="isStoredSuperAdmin()" ref="repoPackRef" no-button @attach="file => addFiles([file])" />
           </template>
           <template v-else>
             <NDropdown v-model:show="addMenuOpen" trigger="click" placement="top-start"
-              :disabled="!addMenuOptions" :options="addMenuOptions" :menu-props="() => ({ role: 'menu' })"
+              :options="hostMenuOptions" :menu-props="() => ({ role: 'menu' })"
               :node-props="option => ({ role: 'menuitem', 'aria-disabled': option.disabled ? 'true' as const : undefined })"
-              @select="key => emit('addAction', key, handleAttachClick)">
+              @select="handleHostMenuSelect">
               <NTooltip trigger="hover" :disabled="isMobileViewport || addMenuOpen">
                 <template #trigger>
                   <NButton quaternary size="tiny" circle class="toolbar-icon-button" :aria-label="addLabel"
-                    :aria-haspopup="addMenuOptions ? 'menu' : undefined" :aria-expanded="addMenuOptions ? addMenuOpen : undefined"
-                    @click="!addMenuOptions && handleAttachClick()">
+                    aria-haspopup="menu" :aria-expanded="addMenuOpen">
                     <template #icon>
                       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
                     </template>
@@ -1669,6 +1678,7 @@ function openAttachmentPreview(attachment: Attachment) {
               </NTooltip>
             </NDropdown>
           </template>
+          <RepoPackButton v-if="isStoredSuperAdmin()" ref="repoPackRef" no-button @attach="file => addFiles([file])" />
 
           <slot name="after-attach" />
 

@@ -6,6 +6,7 @@ import { configureProviderSources, providerRequestAccountId } from '../../packag
 import { initAllHermesTables } from '../../packages/server/src/modules/studio/infrastructure/database/schemas'
 import { createSession, getSessionDetail } from '../../packages/server/src/modules/studio/repositories/session-store'
 import { createUser } from '../../packages/server/src/modules/studio/repositories/users-store'
+import { saveAccessGroup } from '../../packages/server/src/modules/studio/repositories/access-store'
 import { writeModelRunProfileToken } from '../../packages/server/src/modules/studio/services/chat-run/model-run-prompt'
 
 const fixture = await vi.hoisted(async () => {
@@ -43,6 +44,8 @@ it('retries an offline setup failure and commits the returned answer once throug
   fixture.db = new DatabaseSync(':memory:')
   initAllHermesTables()
   const user = createUser({ username: 'offline', password: 'fixture', role: 'admin', profiles: ['default'] })
+  // The returned answer runs with the owner's own permissions (docs/accounts.md): this one may run Hermes without a sandbox.
+  saveAccessGroup(null, { name: 'Hermes', permissions: ['agents.unsandboxed'], members: [user.id] })
   configureProviderSources({ profiles: () => ({ names: [] }), profileDir: () => fixture.home, environmentKeys: [] })
   createSession({ id: 'parent', studio_user_id: user.id, user_id: 'other', profile: 'default', source: 'cli', agent: 'hermes', model: 'stub' })
   const state: any = {

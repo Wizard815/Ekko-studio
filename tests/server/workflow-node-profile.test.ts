@@ -24,6 +24,7 @@ vi.mock('../../packages/server/src/modules/studio/services/agent-availability', 
 
 import '../../packages/server/src/bootstrap/agent-profile-adapter'
 import { initAllHermesTables } from '../../packages/server/src/modules/studio/infrastructure/database/schemas'
+import { saveAccessGroup } from '../../packages/server/src/modules/studio/repositories/access-store'
 import { createUser, updateUser } from '../../packages/server/src/modules/studio/repositories/users-store'
 import { getWorkflowManager, normalizeWorkflowNode } from '../../packages/server/src/modules/studio/services/workflow/manager'
 import { createWorkflow } from '../../packages/server/src/modules/studio/repositories/workflow-store'
@@ -52,6 +53,8 @@ initAllHermesTables()
 const profiles = ['default', 'writer']
 const owner = createUser({ username: 'author', password: 'fixture', role: 'admin', profiles })!
 const peer = createUser({ username: 'peer', password: 'fixture', role: 'admin', profiles })!
+// Limited accounts need the workflows permission to connect at all; Profile checks come after it.
+saveAccessGroup(null, { name: 'Workflows', permissions: ['agents.workflows'], members: [owner.id, peer.id] })
 const manager = getWorkflowManager()
 const workspace = join(home, 'workspace')
 const node = (id: string, data: Record<string, unknown> = {}) => ({

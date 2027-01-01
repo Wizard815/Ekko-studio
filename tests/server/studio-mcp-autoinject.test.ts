@@ -143,7 +143,18 @@ describe('studio MCP autoinject', () => {
       },
       enabled: true,
     })
-    expect(injectedDefault.data.mcp_servers['ekko-studio-devices']).toBeUndefined()
+    // Upstream 0.8.51: connected devices are their own managed server, with room for a ten-minute remote command.
+    expect(injectedDefault.data.mcp_servers['ekko-studio-devices']).toMatchObject({
+      command: process.execPath,
+      args: [stableLauncher, 'devices'],
+      timeout: 660,
+      env: {
+        HERMES_MCP_SERVER_NAME: 'ekko-studio-devices',
+        HERMES_MCP_TOOLSET: 'devices',
+      },
+      enabled: true,
+      lazy: false,
+    })
     expect(injectedDefault.data.mcp_servers['ekko-studio-use']).toMatchObject({
       command: process.execPath,
       args: [stableLauncher, 'use'],
@@ -162,6 +173,7 @@ describe('studio MCP autoinject', () => {
       'ekko-studio-api',
       'ekko-studio-plugins',
       'ekko-studio-browser',
+      'ekko-studio-devices',
       'ekko-studio-use',
       'ekko-studio-interaction',
     ])
@@ -381,7 +393,7 @@ describe('studio MCP autoinject', () => {
     const server = migrated.data.mcp_servers['ekko-studio-interaction']
     expect(server.enabled).toBe(enabled)
     if (enabled) expect(server.env.HERMES_MCP_USER_CLARIFICATION).toBe('0')
-    expect(Object.keys(migrated.data.mcp_servers)).toHaveLength(5)
+    expect(Object.keys(migrated.data.mcp_servers)).toHaveLength(6)
   })
 
   it.each([false, true])('migrates Hermes split names without duplicates (new names already present: %s)', async (coexisting) => {
@@ -395,17 +407,13 @@ describe('studio MCP autoinject', () => {
     }
     current.mcp_servers['hermes-studio-api'].timeout = 123
     current.mcp_servers.custom = { command: 'user-command' }
-    current.mcp_servers['ekko-studio-devices'] = {
-      command: process.execPath, args: [stableLauncher, 'devices'],
-      env: { HERMES_WEB_UI_MANAGED_MCP: '1' }, enabled: true,
-    }
     const migrated = await updater(current)
     expect(migrated.result.status).toBe('updated')
     expect(Object.keys(migrated.data.mcp_servers).some(name => name.startsWith('hermes-studio-'))).toBe(false)
     expect(migrated.data.mcp_servers['ekko-studio-api'].timeout).toBe(123)
     expect(migrated.data.mcp_servers.custom.command).toBe('user-command')
-    expect(migrated.data.mcp_servers['ekko-studio-devices']).toBeUndefined()
-    expect(Object.keys(migrated.data.mcp_servers)).toHaveLength(6)
+    expect(migrated.data.mcp_servers['ekko-studio-devices'].args).toEqual([stableLauncher, 'devices'])
+    expect(Object.keys(migrated.data.mcp_servers)).toHaveLength(7)
     const repeated = await updater(migrated.data)
     expect(repeated.result.status).toBe('unchanged')
     expect(repeated.write).toBe(false)
@@ -464,7 +472,7 @@ describe('studio MCP autoinject', () => {
     expect(updated.data.mcp_servers['hermes-studio']).toBeUndefined()
     expect(updated.data.mcp_servers['ekko-studio-api']).toBeDefined()
     expect(updated.data.mcp_servers['ekko-studio-browser']).toBeDefined()
-    expect(updated.data.mcp_servers['ekko-studio-devices']).toBeUndefined()
+    expect(updated.data.mcp_servers['ekko-studio-devices']).toBeDefined()
     expect(updated.data.mcp_servers['ekko-studio-use']).toBeDefined()
   })
 
@@ -501,7 +509,7 @@ describe('studio MCP autoinject', () => {
     expect(updated.data.mcp_servers['ekko-studio-api'].command).toBe(process.execPath)
     expect(updated.data.mcp_servers['ekko-studio-api'].args).toEqual([stableLauncher, 'api'])
     expect(updated.data.mcp_servers['ekko-studio-browser'].args).toEqual([stableLauncher, 'browser'])
-    expect(updated.data.mcp_servers['ekko-studio-devices']).toBeUndefined()
+    expect(updated.data.mcp_servers['ekko-studio-devices'].args).toEqual([stableLauncher, 'devices'])
     expect(updated.data.mcp_servers['ekko-studio-use'].args).toEqual([stableLauncher, 'use'])
   })
 
@@ -520,7 +528,9 @@ describe('studio MCP autoinject', () => {
     expect(injected.data.mcp_servers['ekko-studio-browser'].args).toEqual([
       stableLauncher, 'browser',
     ])
-    expect(injected.data.mcp_servers['ekko-studio-devices']).toBeUndefined()
+    expect(injected.data.mcp_servers['ekko-studio-devices'].args).toEqual([
+      stableLauncher, 'devices',
+    ])
     expect(injected.data.mcp_servers['ekko-studio-use'].args).toEqual([
       stableLauncher, 'use',
     ])

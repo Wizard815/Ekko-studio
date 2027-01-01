@@ -5852,9 +5852,10 @@ function createChatState(scopedSessionId?: string) {
     const sessionStates = useSessionStateStore()
     let listTimer = 0
     const stopListChanges = sessionStates.onListChanged(change => {
-      if (change.type === 'updated' && change.sessionId === activeSessionId.value
-        && !isStreaming.value && !streamStates.value.has(change.sessionId)) {
-        void refreshActiveSession()
+      // Every open transcript, not only the active one: Bots can be side by side.
+      if (change.type === 'updated' && change.sessionId && isViewedSession(change.sessionId)
+        && !isSessionLive(change.sessionId)) {
+        void refreshActiveSession({}, change.sessionId)
       }
       if (listTimer) return
       listTimer = window.setTimeout(() => {
@@ -6073,6 +6074,11 @@ function createChatState(scopedSessionId?: string) {
       get activePendingApproval() { return pendingApprovals.value.get(id()) ?? null },
       get activePendingClarify() { return pendingClarifies.value.get(id()) ?? null },
       stopStreaming: () => stopStreaming(id()),
+      // Buttons inside a transcript (Explain / Continue under an emoji reply). A pane that
+      // could not become the active one must not send into the Bot that still is.
+      sendMessage: async (...args: Parameters<typeof sendMessage>) => {
+        if (activeSessionId.value === id()) await sendMessage(...args)
+      },
       refreshActiveSession: (options?: Parameters<typeof refreshActiveSession>[0]) => refreshActiveSession(options, id()),
       respondApproval: (choice: Parameters<typeof respondApproval>[0]) =>
         respondApprovalFor(id(), pendingApprovals.value.get(id())?.approvalId ?? '', choice),

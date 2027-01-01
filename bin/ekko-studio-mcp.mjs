@@ -260,7 +260,7 @@ async function requestEnvelope(path, options = {}) {
     ...(profile ? { 'X-Hermes-Profile': profile } : {}),
     ...(runCredential ? { 'X-Studio-Run-Context': runCredential.context_id } : {}),
   }
-  // These can wait for the person's answer in the chat (up to five minutes).
+  // These can wait for the person's answer in the chat (up to five minutes), a terminal for its command.
   const terminal = path === '/api/desktop/device-sessions' && body?.action === 'terminal_exec'
   const fetchRequest = terminal || path === '/api/studio/mobile-calendar/request' || path === '/api/studio/mobile-health/request' || path === '/api/studio/clarifications/request' || path === '/api/studio/agent-keys/tool/ask' || path === '/api/studio/agent-keys/tool/fetch' || path === '/api/studio/artifacts/tool/type' || path === '/api/studio/artifacts/tool/create'
     ? (url, init) => fetchLongRequest(url, init, terminal ? 645_000 : 330_000)

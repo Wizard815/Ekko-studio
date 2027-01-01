@@ -40,7 +40,10 @@ const canComment = computed(() => !!pinCommentTarget.value)
 const name = computed(() => imageName(props.src, props.alt))
 
 function handleKeydown(event: KeyboardEvent) {
-  if (event.key === 'Escape' && !menu.value?.visible) emit('close')
+  if (event.key !== 'Escape' || menu.value?.visible) return
+  // This listener runs in the capture phase, before the comment box: there Escape drops only the comment.
+  if (event.target instanceof Element && event.target.closest('.pin-comment-popover')) return
+  emit('close')
 }
 
 function onImageClick() {

@@ -14,6 +14,12 @@ vi.mock('node:https', () => ({
     get(new URL(url.pathname + url.search, origin), options, callback),
 }))
 
+// The fork's two default sources are the same GitHub releases; give the first one its own
+// address here so the fallback tests can tell them apart.
+vi.mock('../../packages/server/src/modules/hermes/services/runtime/house-releases', () => ({
+  HOUSE_DOWNLOAD_BASE_URL: 'https://mirror.invalid', HOUSE_GITHUB_REPO: 'house/repo',
+}))
+
 const payload = Buffer.from('a test archive split across multiple sockets')
 const version = '0.23.6'
 const platform = 'win-x64'

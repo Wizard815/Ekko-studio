@@ -2451,7 +2451,7 @@ function normalizeError(err: any, agentName?: string): string {
 
 function normalizeErrorCode(err: any): string | undefined {
   return spawnFailureCode(classifySpawnError(err))
-    || err?.code === 'coding_agent_environment_unavailable' || String(err?.code || '').startsWith('DSH_') ? err.code : undefined
+    || (err?.code === 'coding_agent_environment_unavailable' || String(err?.code || '').startsWith('DSH_') ? err.code : undefined)
 }
 
 async function findCommandPaths(command: string, env: NodeJS.ProcessEnv): Promise<string[]> {
@@ -3352,7 +3352,8 @@ export async function prepareCodingAgentLaunch(id: string, input: CodingAgentLau
         { key: 'mcp', path: 'mcp.json', absolutePath: mcpPath },
       ]
       env = input.permissionMode === 'ask' ? {} : { IS_SANDBOX: '1' }
-      args = ['--settings', JSON.stringify({ hooks: claudeQueueHooks() }), '--append-system-prompt-file', promptFile, '--mcp-config', mcpPath, ...(input.permissionMode === 'ask' ? ['--permission-mode', 'default'] : CLAUDE_CODE_SKIP_PERMISSIONS_ARGS)]
+      // One --settings for both hooks: Claude Code reads only the last one it is given.
+      args = ['--settings', JSON.stringify(withStudioTurnContextHook({ hooks: claudeQueueHooks() })), '--append-system-prompt-file', promptFile, '--mcp-config', mcpPath, ...(input.permissionMode === 'ask' ? ['--permission-mode', 'default'] : CLAUDE_CODE_SKIP_PERMISSIONS_ARGS)]
       if (reasoningEffort) args.push('--effort', reasoningEffort)
     } else if (tool.id === 'codex') {
       promptFile = await prepareGlobalCodexShadowHome(rootDir, systemPrompt, scope.profile, input.studioMcpTokenFile)

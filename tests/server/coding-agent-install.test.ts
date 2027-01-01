@@ -60,7 +60,8 @@ it('reports a missing agent CLI without diagnosing a missing Node/npm environmen
   await expect(getCodingAgentStatus(definition)).resolves.toMatchObject({
     installed: false,
     source: 'not-installed',
-    error: `spawn ${command} ENOENT`,
+    // This fork names the agent (docs/native-coding-agents.md, "What a failed check says").
+    error: `${definition.name} isn't installed. Install it from Agent Manager.`,
   })
 })
 

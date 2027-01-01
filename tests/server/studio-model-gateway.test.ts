@@ -110,7 +110,7 @@ it.each(['chat_completions', 'codex_responses', 'anthropic_messages', 'gemini_co
 it.each([
   ['fun-codex', 'codex_responses', 'responses'],
   ['fun-claude', 'anthropic_messages', 'messages'],
-] as const)('routes the %s preset through the shared gateway to the APIKey global endpoint', async (provider, protocol, endpoint) => {
+] as const)('routes the %s preset through the shared gateway to the unmoved APIKey endpoint', async (provider, protocol, endpoint) => {
   const preset = PROVIDER_PRESETS.find(item => item.value === provider)!
   fixtures.provider = provider
   fixtures.model = preset.models[0]
@@ -124,7 +124,7 @@ it.each([
     : { model, messages: [{ role: 'user', content: 'hi' }], max_tokens: 32 }, `/api/ekko-studio/models/v1/${endpoint}`)
   await serveModelGateway(ctx, protocol, ['default'])
   expect(ctx.status).toBe(200)
-  expect(fixtures.calls.map(call => call.url)).toEqual([`https://ai.api.tm/v1/${endpoint}`])
+  expect(fixtures.calls.map(call => call.url)).toEqual([`https://api.apikey.fan/v1/${endpoint}`])
 })
 
 it.each(['custom:硅基流动', 'custom:中转/%2F%25 +🚀', 'custom:relay'])('round-trips %s through the Ekko client and gateway', async provider => {

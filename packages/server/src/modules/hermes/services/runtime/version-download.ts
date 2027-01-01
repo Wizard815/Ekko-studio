@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { DownloadBudget, DownloadError, downloadError } from './download-http'
+import { HOUSE_DOWNLOAD_BASE_URL, HOUSE_GITHUB_REPO } from './house-releases'
 
 export type VersionDownloadSource = 'cf' | 'github'
 export interface TransferProgress {
@@ -186,8 +187,8 @@ export async function downloadPackage(request: PackageRequest, budget = new Down
   let pinned: string | undefined
   for (const current of sources) {
     const prefix = current === 'cf'
-      ? (base || 'https://download.ekkolearnai.com').replace(/\/$/, '')
-      : `https://github.com/${repo || 'EKKOLearnAI/ekko-studio'}/releases/download`
+      ? (base || HOUSE_DOWNLOAD_BASE_URL).replace(/\/$/, '')
+      : `https://github.com/${repo || HOUSE_GITHUB_REPO}/releases/download`
     const url = (file: string) => `${prefix}/${encodeURIComponent(tag)}/${encodeURIComponent(file)}`
     const details = { source: current, customSource: Boolean(current === 'cf' ? base : repo) }
     const report = (stage: TransferProgress['stage'], retryIn?: number) =>

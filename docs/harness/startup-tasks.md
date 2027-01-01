@@ -61,3 +61,6 @@ an arbitrary account. Normal session continuation prepares its own credential.
 `https://ai.api.tm` in Hermes profiles, Studio account providers and saved
 per-profile routes. It preserves API paths and backs up changed files. Imports
 from older snapshots also upgrade the endpoint without modifying the archive.
+
+This fork does not run `2026-12-21-apikey-endpoint-v2`: saved Provider
+addresses are never rewritten. See [upstream-merges.md](../upstream-merges.md).

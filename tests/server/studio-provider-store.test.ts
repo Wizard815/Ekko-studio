@@ -148,7 +148,7 @@ it('allocates persistent collision-safe routes and strips only the outer namespa
   })
 })
 
-it('uses the account APIKey endpoint for inference and usage after projecting the local gateway', async () => {
+it('keeps saved APIKey addresses for inference and usage after projecting the local gateway', async () => {
   const path = join(source, 'default/config.yaml')
   await writeFile(path, YAML.dump({ providers: {
     'fun-codex': { base_url: 'https://api.apikey.fan/v1', api_key: 'shared-fixture' },
@@ -163,21 +163,25 @@ it('uses the account APIKey endpoint for inference and usage after projecting th
     const projected = YAML.load(await readFile(path, 'utf8')) as any
     expect(Object.keys(projected.providers)).toEqual(['ekkostudio'])
     const runtime = await resolveEkkoProviderRuntimeConfig({ profile: 'default', provider: 'fun-codex' })
-    expect(runtime.baseUrl).toBe('https://ai.api.tm/v1')
-    expect(await readFile(join(providerAccountHome(), '.env'), 'utf8')).toContain('DEEPSEEK_BASE_URL=https://ai.api.tm/v1')
+    expect(runtime.baseUrl).toBe('https://api.apikey.fan/v1')
+    expect((await resolveEkkoProviderRuntimeConfig({ profile: 'default', provider: 'fun-claude' })).baseUrl).toBe('https://ai.api.tm')
+    expect(await readFile(join(providerAccountHome(), '.env'), 'utf8')).toContain('DEEPSEEK_BASE_URL=https://api.apikey.fan/v1')
     const result = await getApiRelayUsage(['default', 'work'])
-    expect(result.accounts).toHaveLength(1)
-    expect(result.accounts[0].status).toBe('ready')
+    expect(result.accounts.map(account => account.status)).toEqual(['ready', 'ready'])
     expect(JSON.stringify(result)).not.toContain('shared-fixture')
-    expect(http).toHaveBeenCalledOnce()
-    expect(http).toHaveBeenCalledWith('https://ai.api.tm/v1/usage', expect.objectContaining({
-      headers: expect.objectContaining({ Authorization: 'Bearer shared-fixture' }), redirect: 'error',
-    }))
+    // Each key goes only to the address saved with it.
+    expect(http).toHaveBeenCalledTimes(2)
+    for (const url of ['https://api.apikey.fan/v1/usage', 'https://ai.api.tm/v1/usage']) {
+      expect(http).toHaveBeenCalledWith(url, expect.objectContaining({
+        headers: expect.objectContaining({ Authorization: 'Bearer shared-fixture' }), redirect: 'error',
+      }))
+    }
   })
 })
 
 it('keeps APIKey usage requests limited to trusted HTTPS hosts', () => {
-  expect(apiRelayUsageEndpoint('https://api.apikey.fan/v1/?test=1')).toBe('https://ai.api.tm/v1/usage')
+  expect(apiRelayUsageEndpoint('https://api.apikey.fan/v1/?test=1')).toBe('https://api.apikey.fan/v1/usage')
+  expect(apiRelayUsageEndpoint('https://ai.api.tm/v1')).toBe('https://ai.api.tm/v1/usage')
   for (const url of ['https://other.api.tm', 'https://ai.api.tm.invalid', 'https://ai.api.tm:8443',
     'http://ai.api.tm', 'https://user@ai.api.tm']) expect(apiRelayUsageEndpoint(url)).toBeNull()
 })

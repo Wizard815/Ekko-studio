@@ -184,18 +184,15 @@ function sessionAccessError(ctx: any, session: any | null | undefined) {
   if (ctx.method === 'GET' && ctx.state?.personTaskRead === session?.id) return
   if (isPersonSession(session?.id) && ownsPersonSession(ctx.state?.user?.id, session)) return
   if (isPrivatePersonSession(session?.id)) return { status: 404, error: 'Session not found' }
-  if (!session || (canAccessProfile(ctx, session.profile) && canAccessWorkflowSession(ctx.state?.user, session))) return
-  return { status: 403, error: `Profile "${session.profile || 'default'}" is not available for this user` }
+  if (!session) return
+  if (!canAccessProfile(ctx, session.profile) || !canAccessWorkflowSession(ctx.state?.user, session)) {
+    return { status: 403, error: `Profile "${session.profile || 'default'}" is not available for this user` }
+  }
+  // Someone else's chat in a shared profile looks like no chat at all. A share link has its own check.
+  if (!ctx.state?.sessionShare && !ownsChat(ctx, session)) return { status: 404, error: 'Session not found' }
 }
 
 function denySessionAccess(ctx: any, session: any | null | undefined): boolean {
-  if (ctx.method === 'GET' && ctx.state?.personTaskRead === session?.id) return false
-  if (isPersonSession(session?.id) && ownsPersonSession(ctx.state?.user?.id, session)) return false
-  if (session && !isPrivatePersonSession(session.id) && canAccessProfile(ctx, session.profile) && !ctx.state?.sessionShare && !ownsChat(ctx, session)) {
-    ctx.status = 404
-    ctx.body = { error: 'Session not found' }
-    return true
-  }
   const denial = sessionAccessError(ctx, session)
   if (!denial) return false
   ctx.status = denial.status
@@ -1365,7 +1362,6 @@ export async function importHermesSession(ctx: any) {
   const existing = localGetSessionDetail(sessionId)
   if (denySessionAccess(ctx, existing ?? { id: sessionId, profile })) return
   if (existing) {
-    if (denySessionAccess(ctx, existing)) return
     ctx.body = { ok: true, imported: false, session: existing }
     return
   }
@@ -1657,7 +1653,7 @@ export async function usageBatch(ctx: any) {
   }
   const idList = ids.split(',').filter(Boolean).filter(id => {
     const session = localGetSession(id)
-    return !session || (canAccessProfile(ctx, session.profile) && canAccessWorkflowSession(ctx.state?.user, session))
+    return !session || !sessionAccessError(ctx, session)
   })
   ctx.body = getUsageBatch(idList)
 }

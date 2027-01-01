@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { computed, onScopeDispose, ref } from 'vue'
 import { useRemoteControlStore } from './remote-control'
+import { EKKO_CLOUD_ACCOUNT } from '../../../shared/fork-choices'
 import { onAuthInvalidated } from '@/api/auth-invalidation'
 import { desktopBridge } from '@/utils/desktop-bridge'
 import {
@@ -9,6 +10,7 @@ import {
 } from '@/api/studio/website-account'
 
 function storedViewer() {
+  if (!EKKO_CLOUD_ACCOUNT) return ''
   try {
     const value = localStorage.getItem(cloudViewerKey()) || localStorage.getItem(viewerStorageKey)
     return validDisplayKey(value) ? value : ''
@@ -115,7 +117,7 @@ export const useWebsiteAccountStore = defineStore('website-account', () => {
   }
 
   async function signIn() {
-    if (starting.value || pending.value || viewer.value) return
+    if (!EKKO_CLOUD_ACCOUNT || starting.value || pending.value || viewer.value) return
     starting.value = true
     failed.value = false
     const current = ++revision

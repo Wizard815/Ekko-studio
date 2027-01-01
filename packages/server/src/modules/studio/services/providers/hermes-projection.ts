@@ -25,8 +25,9 @@ const projectionDisabled = () => process.env.HERMES_WEB_UI_DISABLE_PROVIDER_PROJ
 export async function synchronizeHermesProvider(profile: string): Promise<void> {
   if (projectionDisabled()) return
   if (!modelGroups) throw new Error('Provider projection is not configured')
-  if (beforeProjection) await beforeProjection(profile).catch(error => console.warn(`[providers] ${profile}: ${error?.message || error}`))
+  // Checks that the account may still use this profile before anything is moved or written.
   const dir = providerProfileDir(profile)
+  if (beforeProjection) await beforeProjection(profile).catch(error => console.warn(`[providers] ${profile}: ${error?.message || error}`))
   const cfg = await readConfigYamlForProfile(profile)
   const edits = await readSupplementalEdits(profile)
   const credential = await internalModelCredential(profile)

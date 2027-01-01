@@ -23,7 +23,7 @@
   <a href="https://github.com/EKKOLearnAI/ekko-studio/stargazers"><img src="https://img.shields.io/github/stars/EKKOLearnAI/ekko-studio?style=flat-square" alt="stars"/></a>
 </p>
 
-## This fork (Wizard815/hermes-studio): test branch and upgrade guide
+## This fork (Wizard815/Ekko-studio): test branch and upgrade guide
 
 This fork adds herdr, Pondering Orb, Mattermost, Home Assistant, Unraid and
 Agent work (Vikunja tasks and approvals) on top of the newest Ekko Studio,
@@ -69,8 +69,8 @@ move a chat to herdr only when you want its agent in a terminal.
 Needs Docker with the compose plugin and about 7 GB of disk.
 
 ```bash
-git clone -b studio-herder https://github.com/Wizard815/hermes-studio.git
-cd hermes-studio
+git clone -b studio-herder https://github.com/Wizard815/Ekko-studio.git
+cd Ekko-studio
 docker compose up -d --build
 docker compose logs -f hermes-webui
 ```
@@ -95,7 +95,7 @@ appdata folder, owned by 99:100: see [`docs/unraid.md`](./docs/unraid.md).
    container's appdata folder on Unraid). This copy is the surest way back.
 2. **Get the branch:**
    - Compose (same checkout): `git fetch origin && git checkout studio-herder && git pull`
-   - Unraid / plain Docker (new folder): `git clone -b studio-herder https://github.com/Wizard815/hermes-studio.git`
+   - Unraid / plain Docker (new folder): `git clone -b studio-herder https://github.com/Wizard815/Ekko-studio.git`
 3. **Build the image** (about 5 minutes):
    - Compose: `docker compose up -d --build`
    - Unraid / plain Docker: `docker build -t hermes-studio:studio-herder .`

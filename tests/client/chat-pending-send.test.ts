@@ -325,3 +325,13 @@ it('applies out-of-order Bot history and live deltas without taking focus back',
   expect(transport.resume).toHaveBeenCalledTimes(2)
   expect(store.messages).toBe(background.messages)
 })
+
+it('never sends a button in another Bot\'s transcript into the Bot that is active', async () => {
+  const store = chat()
+  store.sessions.push({ ...store.sessions[0]!, id: 'person-main-b', messages: [] })
+  store.setSplitSessions(['session-a', 'person-main-b'])
+  await store.sessionView(() => 'person-main-b').sendMessage('Continue')
+  expect(transport.start).not.toHaveBeenCalled()
+  await store.sessionView(() => 'session-a').sendMessage('Continue')
+  expect(transport.start.mock.calls[0]?.[0]).toMatchObject({ session_id: 'session-a', input: 'Continue' })
+})

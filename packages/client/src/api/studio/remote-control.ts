@@ -1,4 +1,5 @@
 import { io, type Socket } from 'socket.io-client'
+import { EKKO_CLOUD_ACCOUNT } from '../../../../shared/fork-choices'
 import { cloudPost, validDisplayKey } from './website-account'
 
 const cloud = 'https://api.ekkostudio.xyz'
@@ -42,6 +43,8 @@ export async function connectDevice(device: CloudDevice) {
 }
 
 export function createRemoteSocket(machineId: string, token: string) {
+  // Fork: no EkkoCloud relay socket either.
+  if (!EKKO_CLOUD_ACCOUNT) throw new Error('ekko_cloud_disabled')
   return io(cloud + '/app-relay', {
     autoConnect: false, forceNew: true, transports: ['websocket'], reconnection: false, timeout: 10000,
     auth: { role: 'studio-remote', machineId, token },

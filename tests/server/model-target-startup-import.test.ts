@@ -3,7 +3,8 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { parse } from 'yaml'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-const fixture = vi.hoisted(() => ({ home: '', migrate: vi.fn(), codex: vi.fn(), pi: vi.fn(), account: 0 }))
+const fixture = vi.hoisted(() => ({ home: '', migrate: vi.fn(), codex: vi.fn(), pi: vi.fn(), account: 0, move: false }))
+vi.mock('../../packages/shared/fork-choices', () => ({ get APIKEY_ENDPOINT_MOVE() { return fixture.move } }))
 vi.mock('../../packages/server/src/modules/studio/public/config', () => ({ config: { get appHome() { return fixture.home } } }))
 vi.mock('../../packages/server/src/modules/studio/public/logging', () => ({ logger: { info() {}, warn() {} } }))
 vi.mock('../../packages/server/src/modules/hermes/services/profiles/profile', () => ({
@@ -23,6 +24,7 @@ import { runStartupTasks } from '../../packages/server/src/modules/studio/servic
 import { getStartupTasks, runRegisteredStartupTasks } from '../../packages/server/src/bootstrap/startup-tasks'
 
 beforeEach(async () => {
+  fixture.move = false
   fixture.home = await mkdtemp(join(tmpdir(), 'target-import-once-'))
   fixture.migrate.mockReset().mockResolvedValue(0)
   fixture.codex.mockReset().mockImplementation(async ({ acceptProfile, persistOnly }) => {
@@ -52,7 +54,29 @@ it('retries an interrupted import on the next launch instead of marking it compl
   expect((await runRegisteredStartupTasks()).completed).toContain('2026-11-17-legacy-model-target-index-v1')
 })
 
-it('migrates APIKey URLs in both stores even when the older startup tasks have completed', async () => {
+it('never touches saved APIKey addresses in this fork, even after a repeated launch', async () => {
+  const actual = await vi.importActual<typeof import('../../packages/shared/fork-choices')>('../../packages/shared/fork-choices')
+  expect(actual.APIKEY_ENDPOINT_MOVE).toBe(false)
+  const account = join(fixture.home, 'users', '1')
+  const saved = `providers:\n  fun-codex: {base_url: https://api.apikey.fan/v1, api_key: fixture}\n`
+  const env = 'OPENAI_BASE_URL=https://api.apikey.fan/v1\n'
+  for (const dir of [account, join(fixture.home, 'hermes')]) {
+    await mkdir(dir, { recursive: true })
+    await writeFile(join(dir, 'config.yaml'), saved)
+    await writeFile(join(dir, '.env'), env)
+  }
+  await runRegisteredStartupTasks()
+  await runRegisteredStartupTasks()
+  for (const dir of [account, join(fixture.home, 'hermes')]) {
+    expect(await readFile(join(dir, 'config.yaml'), 'utf8')).toBe(saved)
+    expect(await readFile(join(dir, '.env'), 'utf8')).toBe(env)
+    await expect(readFile(join(dir, 'config.yaml.bak'))).rejects.toThrow()
+  }
+  expect(await readFile(join(fixture.home, 'startup-tasks.json'), 'utf8')).not.toContain('2026-12-21-apikey-endpoint-v2')
+})
+
+it("keeps upstream's migration working behind the fork's switch, even when the older startup tasks have completed", async () => {
+  fixture.move = true
   const task = '2026-12-21-apikey-endpoint-v2'
   await runStartupTasks(getStartupTasks().filter(item => item.id !== task))
   const hermes = join(fixture.home, 'hermes')

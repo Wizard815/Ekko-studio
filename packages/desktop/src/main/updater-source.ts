@@ -28,7 +28,7 @@ export function validateTestUpdateUrl(value: unknown): string {
     throw new Error('Use the feed directory URL, not the update manifest URL')
   }
   if (isUpstreamReleaseUrl(url.href)
-    || (url.hostname === 'github.com' && path.startsWith('/wizard815/hermes-studio/releases'))) {
+    || (url.hostname === 'github.com' && ['hermes-studio', 'ekko-studio'].some(name => path.startsWith(`/wizard815/${name}/releases`)))) {
     throw new Error('The production update source cannot be used for test builds')
   }
   url.pathname = `${url.pathname.replace(/\/+$/, '')}/`
